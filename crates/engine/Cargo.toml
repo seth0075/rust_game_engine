@@ -4,11 +4,15 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+bytemuck = { version = "1", features = ["derive"] }
 log = "0.4"
 gilrs = "0.11"
+image = { version = "0.25", default-features = false, features = ["png"] }
+pollster = "0.4"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 toml = "0.8"
+wgpu = "24"
 winit = { version = "0.30", features = ["serde"] }
 
 [dev-dependencies]

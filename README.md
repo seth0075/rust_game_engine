@@ -6,8 +6,11 @@ A minimal starting point for a game engine. The Cargo workspace contains:
 - `crates/sandbox`: an executable that depends on the engine library.
 - `assets`: a shared place for future game assets.
 
-The sandbox opens an empty window; no rendering or game features have been
-added yet.
+Within the engine, `src/graphics` contains the geometry renderer and shader,
+and `src/sprite` contains sprite types, the sprite renderer, and its shader.
+
+The sandbox draws a colored triangle, a rotating rectangle, and two sprites
+over a blue-gray background. Game features have not been added yet.
 
 ## Development setup
 
@@ -57,7 +60,8 @@ Save it as `engine.toml` and run `cargo run -p sandbox -- engine.toml`. Missing
 fields use their defaults, while unknown fields, invalid TOML, and unreadable
 files produce errors. The default asset root is `assets`. Relative asset paths
 are resolved from the process's working directory, not the configuration file's
-directory. Assets are not loaded yet.
+directory. The sandbox loads `sprites.toml` and `sprites.png` from this asset
+root; if you change `asset_root`, include those two example files there.
 
 Window dimensions are initial client-area dimensions in logical pixels; the
 operating system may adjust them. The title and dimensions have the defaults
@@ -78,8 +82,8 @@ creation or after exit). The snapshot tracks physical client size, DPI scale,
 focus, minimized state, and the last requested mode; `logical_size()` converts
 the current size using the current scale factor. Minimized state is `None`
 where the platform cannot determine it. A resize may temporarily report zero
-dimensions; DPI changes use the OS-suggested size. No keyboard shortcuts are
-installed by the engine or sandbox.
+dimensions; DPI changes use the OS-suggested size. No window-mode keyboard
+shortcuts are installed by the engine or sandbox.
 
 ## Application lifecycle
 
@@ -97,6 +101,165 @@ Callback errors are returned to the caller, including a shutdown error alongside
 an earlier failure. The sandbox demonstrates the interface; `Engine::run()`
 and `rust_game_engine::run(config)` remain available for an empty application.
 
+## Graphics fundamentals
+
+- The **CPU** runs application code and records graphics commands. The
+  **GPU** executes those commands, often processing many pixels in parallel.
+- A **vertex** describes a point (often with attributes such as color or
+  texture coordinates). Three vertices form a **triangle**, the basic shape
+  used to build most rendered geometry.
+- A **vertex shader** transforms vertices; a **fragment shader** determines
+  the color of the fragments that can become pixels.
+- A **graphics pipeline** combines shaders and fixed settings such as the
+  triangle format and blending rules. A **GPU buffer** stores data such as
+  vertices for the GPU to read.
+- After vertex processing, normalized device coordinates describe positions
+  in a standardized space: x and y range from -1 to 1 across the visible
+  area, and wgpu's depth range is 0 to 1.
+
+The geometry renderer uses these concepts to draw the sandbox's first shapes.
+
+## GPU initialization and presentation
+
+The engine creates a wgpu instance and window surface, selects a compatible
+adapter, and requests a device and command queue before application
+initialization. On each window redraw, it acquires a surface texture, creates
+a view, records a render pass that clears it, submits the commands, and
+presents the texture. The clear color is currently fixed in the engine.
+
+The surface is reconfigured for nonzero physical window sizes. Zero-sized
+windows skip presentation until restored. Lost or outdated surfaces are
+reconfigured; a timeout skips that frame. Out-of-memory and other surface
+errors are returned to the caller. A compatible GPU/driver and graphical
+desktop session are required; adapter and initialization failures are reported.
+The application builds a scene before redraw is requested; the engine retains
+the latest completed scene for redraws, including those caused by the OS.
+
+To try it, run `cargo run -p sandbox`. A colored triangle, rotating rectangle,
+and two pixel-art sprites should appear with crisp nearest-neighbor filtering.
+Use the arrow keys to move the rectangle, A/D to change its width, and W/S to
+change its height. Resize, minimize, and restore the window: the shapes should
+remain visible. Close it to stop the sandbox.
+
+## Geometry and shaders
+
+The engine embeds `geometry.wgsl` at compile time. Its vertex shader transforms
+each position and passes along its color; its fragment shader outputs the
+interpolated color. A render pipeline connects those shaders to the surface
+format and the Rust `Vertex` layout. `bytemuck` converts the explicitly laid
+out vertex and matrix data to bytes for GPU buffers.
+
+The triangle uses three hardcoded vertices. The rectangle uses four vertices
+and six indices: the indices reuse the shared corners to draw two triangles.
+Each shape has its own uniform-buffer binding. The triangle's matrix is the
+identity; the rectangle's matrix scales, rotates about its center, and
+translates it. The engine uploads the rectangle's matrix when rendering, so
+changes made by the application appear at runtime.
+
+Implement `Application::render_scene` to request geometry. Its scene starts
+empty every frame and currently supports **one** built-in triangle and **one**
+rectangle; a second `draw_rectangle` replaces the first. It also supports
+multiple sprites, described below. Existing `render` and
+`render_with_input` implementations continue to work through the default
+callback. When overriding `render_scene`, call any older callback yourself if
+you still need its behavior.
+
+```rust
+use rust_game_engine::{Application, ApplicationResult, Input, Rectangle, RenderScene, Time};
+
+struct Demo;
+
+impl Application for Demo {
+    fn render_scene(
+        &mut self,
+        _time: &mut Time,
+        _input: &mut Input,
+        _alpha: f64,
+        scene: &mut RenderScene,
+    ) -> ApplicationResult {
+        scene.draw_triangle();
+        scene.draw_rectangle(Rectangle {
+            position: [0.5, 0.0], // Center, in normalized device coordinates.
+            size: [0.5, 0.7],
+            rotation: 0.3, // Counterclockwise radians.
+        })?;
+        Ok(())
+    }
+}
+```
+
+Coordinates range from -1 to 1 across each window axis, with y increasing
+upward. Size is measured on the same axes; position and rotation must be
+finite and each dimension must be finite and positive. The axes stretch to
+the window's aspect ratio, so a square in these coordinates may not look
+square in pixels. Updating rectangle values in your application and submitting
+them in the next callback changes the displayed shape. Custom shaders and
+arbitrary meshes are not yet exposed through the scene API.
+
+## Textures and sprites
+
+`Texture::load_png(path)` reads a PNG and decodes it into RGBA pixels.
+Textures are shared cheaply when cloned; the engine uploads each shared image
+to the GPU when it is first drawn. Images are sampled as sRGB color with
+straight alpha. Sprites blend over the existing scene in the order submitted,
+after the triangle and rectangle.
+
+`Sprite::new(texture)` uses the whole image. Set its position, size, origin,
+rotation, scale, flips, tint, opacity, filter, and optional pixel region before
+calling `scene.draw_sprite(sprite)?` in each `render_scene` callback. Position
+and size use the normalized device coordinates described above. The origin is
+the pivot in local coordinates: `[0, 0]` is bottom-left, `[0.5, 0.5]` is the
+center, and `[1, 1]` is top-right. Position specifies where that pivot appears;
+rotation is counterclockwise in radians, and scale is applied before rotation.
+Flips mirror the image without changing its pivot. Tint is a linear RGB
+multiplier and opacity multiplies the PNG's alpha; both use values from 0 to 1.
+Size and scale must be finite and positive, and transforms must be finite.
+
+For sprite sheets, `Atlas::load` reads TOML metadata and resolves the image
+path relative to the metadata file. Regions are pixel rectangles measured
+from the image's top-left; they may have different sizes:
+
+```toml
+image = "sprites.png"
+
+[regions.flower]
+x = 0
+y = 0
+width = 16
+height = 16
+```
+
+For example, load once and reuse the resulting sprite each frame:
+
+```rust
+use rust_game_engine::{Atlas, RenderScene, Sprite, SpriteError, TextureFilter};
+
+fn make_sprite() -> Result<Sprite, SpriteError> {
+    let atlas = Atlas::load("assets/sprites.toml")?;
+    let mut sprite = Sprite::new(atlas.texture().clone());
+    sprite.region = atlas.region("flower")?;
+    sprite.position = [0.0, 0.0];
+    sprite.size = [0.4, 0.5];
+    sprite.filter = TextureFilter::Linear;
+    Ok(sprite)
+}
+
+fn draw(scene: &mut RenderScene, sprite: &Sprite) -> Result<(), SpriteError> {
+    scene.draw_sprite(sprite.clone())
+}
+```
+
+Nearest-neighbor filtering is the default for crisp pixel art; linear is
+optional. UVs are derived from the region's pixel edges and clamped to its
+outer pixel centers when sampling, preventing linear filtering from pulling
+colors from an adjacent atlas cell. If an atlas contains padding, specify the
+interior image region rather than the padding. This renderer uses no mipmaps;
+if mipmaps are introduced later, they will need separately padded atlas levels.
+PNG, metadata, missing-region, invalid-region, and invalid-sprite errors are
+returned explicitly. A texture too large for the GPU is reported on rendering.
+An optional hardware-dependent pixel test can be run with
+`cargo test -p rust_game_engine gpu_renders_rgba_blending_flips_and_isolated_linear_atlas_regions -- --ignored`.
+
 ## Game loop and time
 
 Each frame runs variable `update`, zero or more `fixed_update` callbacks, then
@@ -111,8 +274,8 @@ the fractional remainder is kept for interpolation.
 The render callback receives an interpolation factor from zero up to, but not
 including, one. Applications maintain their own previous and current fixed
 states; use `interpolate(previous, current, alpha)` for numeric values, or
-interpolate complex states field by field. This is a rendering callback only:
-the engine does not yet draw anything.
+interpolate complex states field by field. The engine draws the most recent
+scene when the window receives a redraw event.
 
 For example, an application could implement these callbacks:
 
@@ -133,7 +296,7 @@ impl Application for MovingObject {
 
     fn render(&mut self, _time: &mut Time, alpha: f64) -> ApplicationResult {
         let _position_to_draw = interpolate(self.previous, self.current, alpha);
-        // A future renderer can use this interpolated position.
+        // Use this position when building a scene in render_scene.
         Ok(())
     }
 }

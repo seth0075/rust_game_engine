@@ -6,14 +6,18 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 mod application;
+mod graphics;
 mod input;
+mod sprite;
 mod time;
 mod window;
 pub use application::{Application, ApplicationError, ApplicationResult};
+pub use graphics::{GraphicsError, Rectangle, RenderScene};
 pub use input::{
     ActionState, AxisBinding, GamepadAxis, GamepadButton, GamepadError, Input, InputButton,
     InputConfig, InputContext, InputError, KeyCode, MouseButton,
 };
+pub use sprite::{Atlas, Sprite, SpriteError, Texture, TextureFilter, TextureRegion};
 pub use time::{
     Cooldown, FIXED_DELTA, MAX_FIXED_UPDATES, MAX_FRAME_DELTA, Time, TimeError, Timer, interpolate,
 };
@@ -58,6 +62,9 @@ pub enum EngineError {
     /// The controller subsystem could not be initialized.
     #[error("failed to initialize controller support: {0}")]
     Gamepad(#[from] GamepadError),
+    /// Graphics initialization or presentation failed.
+    #[error("graphics error: {0}")]
+    Graphics(#[from] GraphicsError),
     /// A timing value could not be represented.
     #[error("timing error: {0}")]
     Time(#[from] TimeError),

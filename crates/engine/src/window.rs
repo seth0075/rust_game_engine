@@ -9,6 +9,7 @@ use winit::keyboard::PhysicalKey;
 use winit::window::{Fullscreen, Window, WindowId};
 
 use crate::application::{FrameRunner, Lifecycle, UpdateTimer, combine_results};
+use crate::graphics::Graphics;
 use crate::{Application, EngineConfig, EngineError, EngineResult, Input, WindowMode};
 
 /// A snapshot of the window's current state.
@@ -137,6 +138,7 @@ impl Engine {
         let mut platform = PlatformApplication {
             config: self.config,
             window: None,
+            graphics: None,
             state: self.state,
             error: None,
             lifecycle: Lifecycle::new(application),
@@ -175,7 +177,8 @@ pub fn run(config: EngineConfig) -> EngineResult<()> {
 struct PlatformApplication<A> {
     config: EngineConfig,
     // The window must stay owned by the application for as long as it is open.
-    window: Option<Window>,
+    window: Option<Arc<Window>>,
+    graphics: Option<Graphics>,
     // Arc shares ownership across threads; Mutex protects the snapshot.
     state: Arc<Mutex<Option<WindowState>>>,
     error: Option<EngineError>,
@@ -298,12 +301,21 @@ impl<A: Application> ApplicationHandler<WindowCommand> for PlatformApplication<A
             });
         match event_loop.create_window(attributes) {
             Ok(window) => {
+                let window = Arc::new(window);
                 let state = WindowState::from_window(&window, settings.mode);
                 self.frames.input.set_scale_factor(state.scale_factor);
                 self.frames.input.set_focused(state.focused);
                 window.set_cursor_visible(self.cursor_visible);
+                let graphics = match pollster::block_on(Graphics::new(Arc::clone(&window))) {
+                    Ok(graphics) => graphics,
+                    Err(error) => {
+                        self.fail(event_loop, error.into());
+                        return;
+                    }
+                };
                 log::info!("Created window: {}", settings.title);
                 self.window = Some(window);
+                self.graphics = Some(graphics);
                 if let Err(error) = self.publish(Some(state)) {
                     self.fail(event_loop, error);
                     return;
@@ -313,6 +325,9 @@ impl<A: Application> ApplicationHandler<WindowCommand> for PlatformApplication<A
                     return;
                 }
                 self.timer = Some(UpdateTimer::new(Instant::now()));
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
             }
             Err(error) => self.fail(event_loop, error.into()),
         }
@@ -374,6 +389,21 @@ impl<A: Application> ApplicationHandler<WindowCommand> for PlatformApplication<A
             return;
         }
         match &event {
+            WindowEvent::RedrawRequested => {
+                if window.is_minimized() != Some(true)
+                    && let Some(graphics) = &mut self.graphics
+                    && let Err(error) = graphics.render(&self.frames.scene)
+                {
+                    self.fail(event_loop, error.into());
+                    return;
+                }
+            }
+            WindowEvent::Resized(size) => {
+                if let Some(graphics) = &mut self.graphics {
+                    graphics.resize(*size);
+                }
+                window.request_redraw();
+            }
             WindowEvent::Focused(focused) => self.frames.input.set_focused(*focused),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.frames.input.set_scale_factor(*scale_factor)
@@ -421,7 +451,12 @@ impl<A: Application> ApplicationHandler<WindowCommand> for PlatformApplication<A
         }
 
         // winit reports None when the platform cannot determine minimization.
-        if self.window.as_ref().and_then(Window::is_minimized) == Some(true) {
+        if self
+            .window
+            .as_ref()
+            .and_then(|window| window.is_minimized())
+            == Some(true)
+        {
             self.timer = None;
             self.frames.input.discard_fixed();
             self.was_minimized = true;
@@ -442,6 +477,9 @@ impl<A: Application> ApplicationHandler<WindowCommand> for PlatformApplication<A
             if let Err(error) = self.frames.frame(&mut self.lifecycle, now, elapsed) {
                 self.fail(event_loop, error);
                 return;
+            }
+            if let Some(window) = &self.window {
+                window.request_redraw();
             }
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(

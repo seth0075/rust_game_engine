@@ -1,7 +1,9 @@
 use std::error::Error;
 use std::time::{Duration, Instant};
 
-use crate::{EngineError, EngineResult, FIXED_DELTA, Input, MAX_FIXED_UPDATES, Time, TimeError};
+use crate::{
+    EngineError, EngineResult, FIXED_DELTA, Input, MAX_FIXED_UPDATES, RenderScene, Time, TimeError,
+};
 
 /// An error returned by application code.
 pub type ApplicationError = Box<dyn Error + Send + Sync + 'static>;
@@ -66,6 +68,20 @@ pub trait Application {
         self.render(time, alpha)
     }
 
+    /// Builds the geometry for this frame; the default keeps existing callbacks working.
+    ///
+    /// The scene starts empty each frame. The engine retains the finished scene
+    /// for window redraws until the next successful render callback.
+    fn render_scene(
+        &mut self,
+        time: &mut Time,
+        input: &mut Input,
+        alpha: f64,
+        _scene: &mut RenderScene,
+    ) -> ApplicationResult {
+        self.render_with_input(time, input, alpha)
+    }
+
     /// Called once after successful initialization, including after an error.
     fn shutdown(&mut self) -> ApplicationResult {
         Ok(())
@@ -115,9 +131,15 @@ impl<A: Application> Lifecycle<A> {
             })
     }
 
-    fn render(&mut self, time: &mut Time, input: &mut Input, alpha: f64) -> EngineResult<()> {
+    fn render(
+        &mut self,
+        time: &mut Time,
+        input: &mut Input,
+        alpha: f64,
+        scene: &mut RenderScene,
+    ) -> EngineResult<()> {
         self.application
-            .render_with_input(time, input, alpha)
+            .render_scene(time, input, alpha, scene)
             .map_err(|source| EngineError::Application {
                 phase: "render",
                 source,
@@ -148,6 +170,7 @@ pub(crate) struct FrameRunner {
     time: Time,
     accumulator: Duration,
     pub(crate) input: Input,
+    pub(crate) scene: RenderScene,
 }
 
 impl FrameRunner {
@@ -156,6 +179,7 @@ impl FrameRunner {
             time: Time::new(start),
             accumulator: Duration::ZERO,
             input,
+            scene: RenderScene::default(),
         }
     }
 
@@ -195,7 +219,10 @@ impl FrameRunner {
             self.accumulator = remainder;
         }
         let alpha = self.accumulator.as_secs_f64() / FIXED_DELTA.as_secs_f64();
-        lifecycle.render(&mut self.time, &mut self.input, alpha)
+        let mut scene = RenderScene::default();
+        lifecycle.render(&mut self.time, &mut self.input, alpha, &mut scene)?;
+        self.scene = scene;
+        Ok(())
     }
 }
 
@@ -606,6 +633,49 @@ mod tests {
             [("render", true), ("fixed", false), ("render", false)]
         );
         assert!(frames.input.key_held(KeyCode::Space));
+    }
+
+    #[test]
+    fn render_scene_is_rebuilt_per_frame_and_preserved_on_callback_error() {
+        struct SceneApp(usize);
+        impl Application for SceneApp {
+            fn render_scene(
+                &mut self,
+                _: &mut Time,
+                _: &mut Input,
+                _: f64,
+                scene: &mut RenderScene,
+            ) -> ApplicationResult {
+                self.0 += 1;
+                if self.0 == 1 || self.0 == 3 {
+                    scene.draw_triangle();
+                }
+                if self.0 == 3 {
+                    return Err(io::Error::other("render failed").into());
+                }
+                Ok(())
+            }
+        }
+        let mut lifecycle = Lifecycle::new(SceneApp(0));
+        lifecycle.initialize().unwrap();
+        let start = Instant::now();
+        let mut frames = FrameRunner::new(start, Input::new(Default::default()).unwrap());
+        frames
+            .frame(&mut lifecycle, start + FIXED_DELTA, FIXED_DELTA)
+            .unwrap();
+        let mut triangle = RenderScene::default();
+        triangle.draw_triangle();
+        assert_eq!(frames.scene, triangle);
+        frames
+            .frame(&mut lifecycle, start + FIXED_DELTA * 2, FIXED_DELTA)
+            .unwrap();
+        assert_eq!(frames.scene, RenderScene::default());
+        assert!(
+            frames
+                .frame(&mut lifecycle, start + FIXED_DELTA * 3, FIXED_DELTA)
+                .is_err()
+        );
+        assert_eq!(frames.scene, RenderScene::default());
     }
 
     #[test]
