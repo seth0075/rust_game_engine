@@ -763,27 +763,29 @@ mod tests {
 
     #[test]
     fn object_sprites_use_composed_matrices_and_world_y_sorting() {
-        use crate::{GameObject, ObjectWorld, Transform2d, Vec2};
-        let mut world = ObjectWorld::new();
-        let parent = world.create(GameObject::new()).unwrap();
-        let child = world.create(GameObject::new()).unwrap();
-        let other = world.create(GameObject::new()).unwrap();
+        use crate::{Transform2d, Vec2, World};
+        let mut world = World::new();
+        let parent = world.spawn_object(Transform2d::default()).unwrap();
+        let child = world.spawn_object(Transform2d::default()).unwrap();
+        let other = world.spawn_object(Transform2d::default()).unwrap();
         world
-            .get_mut(parent)
-            .unwrap()
-            .set_transform(Transform2d {
-                position: Vec2::new(0.0, 5.0),
-                rotation: std::f32::consts::FRAC_PI_2,
-                scale: Vec2::new(2.0, 1.0),
-            })
+            .set_transform(
+                parent,
+                Transform2d {
+                    position: Vec2::new(0.0, 5.0),
+                    rotation: std::f32::consts::FRAC_PI_2,
+                    scale: Vec2::new(2.0, 1.0),
+                },
+            )
             .unwrap();
         world
-            .get_mut(child)
-            .unwrap()
-            .set_transform(Transform2d {
-                position: Vec2::new(2.0, 0.0),
-                ..Transform2d::default()
-            })
+            .set_transform(
+                child,
+                Transform2d {
+                    position: Vec2::new(2.0, 0.0),
+                    ..Transform2d::default()
+                },
+            )
             .unwrap();
         world.set_parent(child, Some(parent)).unwrap();
         let mut sprite =
@@ -793,27 +795,20 @@ mod tests {
         sprite.position = [1.0, 0.0];
         sprite.size = [1.0, 1.0];
         sprite.origin = [0.0, 0.0];
+        world.set_sprite(child, sprite.clone()).unwrap();
         world
-            .get_mut(child)
-            .unwrap()
-            .set_sprite(Some(sprite.clone()))
+            .set_transform(
+                other,
+                Transform2d {
+                    position: Vec2::new(0.0, 10.0),
+                    ..Transform2d::default()
+                },
+            )
             .unwrap();
-        world
-            .get_mut(other)
-            .unwrap()
-            .set_transform(Transform2d {
-                position: Vec2::new(0.0, 10.0),
-                ..Transform2d::default()
-            })
-            .unwrap();
-        world
-            .get_mut(other)
-            .unwrap()
-            .set_sprite(Some(sprite))
-            .unwrap();
+        world.set_sprite(other, sprite).unwrap();
 
         let mut scene = RenderScene::default();
-        assert_eq!(world.draw(&mut scene).unwrap(), 2);
+        assert_eq!(world.draw_sprites(&mut scene).unwrap(), 2);
         assert!((scene.commands.commands[0].sort_y() - 10.0).abs() < 0.0001);
         assert!((scene.commands.commands[1].sort_y() - 9.0).abs() < 0.0001);
         let model = scene.commands.commands[1].cached_model.unwrap();
@@ -835,27 +830,25 @@ mod tests {
 
     #[test]
     fn object_layer_and_equal_depth_order_are_stable() {
-        use crate::{GameObject, ObjectWorld, Transform2d, Vec2};
-        let mut world = ObjectWorld::new();
+        use crate::{Transform2d, Vec2, World};
+        let mut world = World::new();
         for (marker, layer, y) in [(0.1, 2, 8.0), (0.2, 1, 3.0), (0.3, 1, 3.0), (0.4, 1, 7.0)] {
-            let mut object = GameObject::new();
-            object.set_layer(layer);
-            object
-                .set_transform(Transform2d {
+            let object = world
+                .spawn_object(Transform2d {
                     position: Vec2::new(0.0, y),
                     ..Transform2d::default()
                 })
                 .unwrap();
+            world.set_layer(object, layer).unwrap();
             let mut sprite =
                 primitive_command(test_rectangle(0.0, 0.0), [1.0; 4], DrawOptions::default())
                     .unwrap()
                     .sprite;
             sprite.tint[0] = marker;
-            object.set_sprite(Some(sprite)).unwrap();
-            world.create(object).unwrap();
+            world.set_sprite(object, sprite).unwrap();
         }
         let mut scene = RenderScene::default();
-        world.draw(&mut scene).unwrap();
+        world.draw_sprites(&mut scene).unwrap();
         let order: Vec<_> = scene
             .commands
             .ordered()

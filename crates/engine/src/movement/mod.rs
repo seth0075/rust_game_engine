@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use crate::{
-    Collider, CollisionError, Input, InputError, ObjectError, ObjectId, ObjectWorld, Tilemap, Vec2,
+    Collider, CollisionError, Component, EcsError, Entity, Input, InputError, ObjectError, Parent,
+    Tilemap, Transform2d, Vec2, World,
 };
 
 /// One of the eight possible character-facing directions.
@@ -189,9 +190,15 @@ pub enum MovementError {
     /// A movement controller requires a root object.
     #[error("movement requires an unparented object")]
     Parented,
-    /// The object does not exist or is otherwise invalid.
+    /// The object is invalid.
     #[error("movement object error: {0}")]
     Object(#[from] ObjectError),
+    /// The entity does not exist.
+    #[error("movement entity error: {0}")]
+    Ecs(#[from] EcsError),
+    /// The entity lacks a component that movement needs.
+    #[error("movement requires the entity to have a {0} component")]
+    MissingComponent(&'static str),
     /// A tile collision query failed.
     #[error("movement collision error: {0}")]
     Collision(#[from] CollisionError),
@@ -200,30 +207,13 @@ pub enum MovementError {
     OutOfSync,
 }
 
-fn root_object(world: &ObjectWorld, id: ObjectId) -> Result<&crate::GameObject, MovementError> {
-    let object = world.get(id).ok_or(ObjectError::UnknownObject(id))?;
-    if object.parent().is_some() {
-        return Err(MovementError::Parented);
-    }
-    Ok(object)
-}
-
-fn set_position(
-    world: &mut ObjectWorld,
-    id: ObjectId,
-    position: Vec2,
-) -> Result<(), MovementError> {
-    let object = world.get_mut(id).ok_or(ObjectError::UnknownObject(id))?;
-    let mut transform = object.transform();
-    transform.position = position;
-    object.set_transform(transform)?;
-    Ok(())
-}
-
-/// A root game object controlled by continuous fixed-step movement.
+/// Continuous fixed-step movement state for an unparented entity.
+///
+/// It is a component: it stores velocity, facing and the like, while the
+/// entity's [`Transform2d`] holds the position. Use
+/// [`World::add_character`] and [`World::fixed_update_character`] to drive it.
 #[derive(Debug, Clone)]
 pub struct Character {
-    object: ObjectId,
     config: MovementConfig,
     velocity: Vec2,
     previous: Vec2,
@@ -232,17 +222,16 @@ pub struct Character {
     state: MovementState,
 }
 
+impl Component for Character {}
+
 impl Character {
-    /// Creates a controller for an existing unparented object.
-    pub fn new(
-        world: &ObjectWorld,
-        object: ObjectId,
-        config: MovementConfig,
-    ) -> Result<Self, MovementError> {
+    /// Creates a controller that starts at `position`.
+    pub fn new(config: MovementConfig, position: Vec2) -> Result<Self, MovementError> {
         config.validate()?;
-        let position = root_object(world, object)?.transform().position;
+        if !position.is_finite() {
+            return Err(MovementError::Overflow);
+        }
         Ok(Self {
-            object,
             config,
             velocity: Vec2::ZERO,
             previous: position,
@@ -250,10 +239,6 @@ impl Character {
             facing: Direction::default(),
             state: MovementState::Idle,
         })
-    }
-    /// Controlled object ID.
-    pub fn object(&self) -> ObjectId {
-        self.object
     }
     /// Current velocity in world units per second.
     pub fn velocity(&self) -> Vec2 {
@@ -285,40 +270,19 @@ impl Character {
     pub fn interpolated_position(&self, alpha: f32) -> Result<Vec2, MovementError> {
         interpolate_position(self.previous, self.position, alpha)
     }
-    /// Advances one fixed simulation step and updates the object's local position.
-    pub fn fixed_update(
-        &mut self,
-        world: &mut ObjectWorld,
-        input: MovementInput,
-        delta: Duration,
-    ) -> Result<(), MovementError> {
-        self.step(world, input, delta, None)
-    }
-
-    /// Like [`fixed_update`](Self::fixed_update), but the character's collider
-    /// is stopped by solid tiles and the map edge.
+    /// Advances one fixed step, writing the new position into `transform`.
     ///
+    /// With `tiles`, the collider is stopped by solid tiles and the map edge.
     /// Velocity along a blocked axis is cancelled, so the character slides
     /// along walls instead of building up speed against them.
-    pub fn fixed_update_with_tiles(
-        &mut self,
-        world: &mut ObjectWorld,
-        input: MovementInput,
-        delta: Duration,
-        collider: &Collider,
-        tiles: &Tilemap,
-    ) -> Result<(), MovementError> {
-        self.step(world, input, delta, Some((collider, tiles)))
-    }
-
     fn step(
         &mut self,
-        world: &mut ObjectWorld,
+        transform: &mut Transform2d,
         input: MovementInput,
         delta: Duration,
         tiles: Option<(&Collider, &Tilemap)>,
     ) -> Result<(), MovementError> {
-        let position = root_object(world, self.object)?.transform().position;
+        let position = transform.position;
         if position != self.position {
             return Err(MovementError::OutOfSync);
         }
@@ -368,7 +332,7 @@ impl Character {
         if !next.is_finite() {
             return Err(MovementError::Overflow);
         }
-        set_position(world, self.object, next)?;
+        transform.position = next;
         self.previous = position;
         self.position = next;
         self.velocity = velocity;
@@ -385,6 +349,84 @@ impl Character {
             };
         }
         Ok(())
+    }
+}
+
+impl World {
+    /// Makes an unparented entity a controllable character at its current position.
+    ///
+    /// The entity gets an identity [`Transform2d`] if it has none.
+    pub fn add_character(
+        &mut self,
+        entity: Entity,
+        config: MovementConfig,
+    ) -> Result<(), MovementError> {
+        self.require_alive(entity)?;
+        if self.parent(entity).is_some() {
+            return Err(MovementError::Parented);
+        }
+        let position = self
+            .get::<Transform2d>(entity)
+            .map_or(Vec2::ZERO, |transform| transform.position);
+        let character = Character::new(config, position)?;
+        if !self.has::<Transform2d>(entity) {
+            self.insert(entity, Transform2d::default())?;
+        }
+        self.insert(entity, character)?;
+        Ok(())
+    }
+
+    /// Advances a character one fixed step and updates its local position.
+    pub fn fixed_update_character(
+        &mut self,
+        entity: Entity,
+        input: MovementInput,
+        delta: Duration,
+    ) -> Result<(), MovementError> {
+        self.update_character(entity, input, delta, None)
+    }
+
+    /// Like [`fixed_update_character`](World::fixed_update_character), but the
+    /// entity's [`Collider`] is stopped by solid tiles and the map edge.
+    pub fn fixed_update_character_with_tiles(
+        &mut self,
+        entity: Entity,
+        input: MovementInput,
+        delta: Duration,
+        tiles: &Tilemap,
+    ) -> Result<(), MovementError> {
+        self.update_character(entity, input, delta, Some(tiles))
+    }
+
+    fn update_character(
+        &mut self,
+        entity: Entity,
+        input: MovementInput,
+        delta: Duration,
+        tiles: Option<&Tilemap>,
+    ) -> Result<(), MovementError> {
+        // The closure returns a Result, so query_one_mut yields
+        // Result<Option<Result<..>>>: the outer layers are "entity valid" and
+        // "entity has all components"; the inner one is the movement outcome.
+        self.query_one_mut::<(
+            &mut Character,
+            &mut Transform2d,
+            Option<&Collider>,
+            Option<&Parent>,
+        ), _>(entity, |(character, transform, collider, parent)| {
+            if parent.is_some() {
+                return Err(MovementError::Parented);
+            }
+            let collision = match tiles {
+                Some(tiles) => Some((
+                    collider.ok_or(MovementError::MissingComponent("Collider"))?,
+                    tiles,
+                )),
+                None => None,
+            };
+            character.step(transform, input, delta, collision)
+        })?
+        .ok_or(MovementError::MissingComponent("Character and Transform2d"))?
     }
 }
 

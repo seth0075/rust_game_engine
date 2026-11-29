@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use super::{Aabb, CollisionError};
-use crate::{GridCoord, ObjectId, Vec2};
+use crate::{Entity, GridCoord, Vec2};
 
 /// The most cells a single ray or shape may touch.
 const MAX_CELLS: i64 = 1 << 20;
@@ -139,7 +139,7 @@ pub(super) fn ray_aabb(
 #[derive(Debug, Clone)]
 pub struct SpatialHash {
     cell_size: f32,
-    cells: HashMap<(i32, i32), Vec<ObjectId>>,
+    cells: HashMap<(i32, i32), Vec<Entity>>,
 }
 
 impl SpatialHash {
@@ -188,7 +188,7 @@ impl SpatialHash {
     }
 
     /// Adds an object to every cell its box touches.
-    pub fn insert(&mut self, id: ObjectId, aabb: &Aabb) -> Result<(), CollisionError> {
+    pub fn insert(&mut self, id: Entity, aabb: &Aabb) -> Result<(), CollisionError> {
         let (low, high) = self.cell_range(aabb)?;
         for y in low[1]..=high[1] {
             for x in low[0]..=high[0] {
@@ -199,14 +199,14 @@ impl SpatialHash {
     }
 
     /// Returns the objects stored in one cell.
-    pub fn cell(&self, coord: GridCoord) -> &[ObjectId] {
+    pub fn cell(&self, coord: GridCoord) -> &[Entity] {
         self.cells
             .get(&(coord.x, coord.y))
             .map_or(&[], Vec::as_slice)
     }
 
     /// Returns each object sharing a cell with the box, once, in ID order.
-    pub fn query(&self, aabb: &Aabb) -> Result<Vec<ObjectId>, CollisionError> {
+    pub fn query(&self, aabb: &Aabb) -> Result<Vec<Entity>, CollisionError> {
         let (low, high) = self.cell_range(aabb)?;
         let mut found = BTreeSet::new();
         for y in low[1]..=high[1] {

@@ -3,7 +3,9 @@
 //! Everything here uses axis-aligned boxes in world units. X increases right
 //! and Y increases up, matching the rest of the engine.
 
-use crate::{DrawOptions, GraphicsError, GridError, ObjectError, Rectangle, RenderScene, Vec2};
+use crate::{
+    Component, DrawOptions, GraphicsError, GridError, ObjectError, Rectangle, RenderScene, Vec2,
+};
 
 mod spatial;
 mod tile;
@@ -200,6 +202,8 @@ pub struct Collider {
     /// Triggers report overlaps as events but are not meant to block movement.
     pub trigger: bool,
 }
+
+impl Component for Collider {}
 
 impl Collider {
     /// Creates a dynamic, non-trigger collider on layer 0 that touches every layer.

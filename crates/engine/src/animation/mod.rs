@@ -11,7 +11,7 @@ mod composite;
 mod file;
 mod state;
 
-pub use composite::{CompositeAnimator, LayerFrame, SpriteLayer};
+pub use composite::{AnimationLayers, CompositeAnimator, LayerFrame, SpriteLayer};
 pub use state::{AnimationController, AnimationSet, AnimationState};
 
 /// Errors building, loading, or applying animations.
@@ -47,6 +47,9 @@ pub enum AnimationError {
     /// The object list does not match the animator's layers.
     #[error("expected {expected} layer objects but received {actual}")]
     LayerObjectMismatch { expected: usize, actual: usize },
+    /// The entity has no composite animator.
+    #[error("entity {0:?} has no CompositeAnimator component")]
+    MissingAnimator(crate::Entity),
     /// An animation file's contents are inconsistent.
     #[error("invalid animation file {path:?}: {reason}")]
     InvalidFile { path: PathBuf, reason: String },

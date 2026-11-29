@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Direction, GameObject, MovementState, ObjectWorld, Sprite, Texture};
+use crate::{Direction, MovementState, RenderLayer, Sprite, Texture, Transform2d, World};
 use crate::{TextureRegion, sprite::TextureData};
 use std::sync::Arc;
 use std::time::Duration;
@@ -318,26 +318,69 @@ fn layer_objects_follow_the_animation() {
     composite
         .add_layer(SpriteLayer::new("hat", hat_set(), 3))
         .unwrap();
-    let mut world = ObjectWorld::new();
-    let parent = world.create(GameObject::new()).unwrap();
-    let ids = composite
-        .create_layer_objects(&mut world, parent, &Sprite::new(texture()))
+    let mut world = World::new();
+    let parent = world.spawn_object(Transform2d::default()).unwrap();
+    world.set_sprite(parent, Sprite::new(texture())).unwrap();
+    world.insert(parent, composite).unwrap();
+    let ids = world
+        .spawn_animation_layers(parent, &Sprite::new(texture()))
         .unwrap();
-    assert_eq!(world.get(ids[0]).unwrap().parent(), Some(parent));
-    assert_eq!(world.get(ids[0]).unwrap().layer(), 3);
+    assert_eq!(world.parent(ids[0]), Some(parent));
+    assert_eq!(world.get::<RenderLayer>(ids[0]).unwrap().0, 3);
 
-    composite.update(ms(250)).unwrap();
-    composite.apply_to_objects(&mut world, &ids).unwrap();
-    let object = world.get(ids[0]).unwrap();
-    assert_eq!(object.sprite().unwrap().region, region(1, 7));
-    assert!(object.visible());
+    let events = world.update_animations(ms(250)).unwrap();
+    assert!(events.iter().all(|(entity, _)| *entity == parent));
+    assert_eq!(world.get::<Sprite>(ids[0]).unwrap().region, region(1, 7));
+    assert!(world.world_visible(ids[0]).unwrap());
+    // The base sprite on the owner is updated by the same system.
+    assert_eq!(
+        world.get::<Sprite>(parent).unwrap().region,
+        world
+            .get::<CompositeAnimator>(parent)
+            .unwrap()
+            .base()
+            .animator()
+            .region()
+    );
 
-    composite.set_layer_enabled("hat", false).unwrap();
-    composite.apply_to_objects(&mut world, &ids).unwrap();
-    assert!(!world.get(ids[0]).unwrap().visible());
+    world
+        .get_mut::<CompositeAnimator>(parent)
+        .unwrap()
+        .set_layer_enabled("hat", false)
+        .unwrap();
+    world.update_animations(ms(0)).unwrap();
+    assert!(!world.world_visible(ids[0]).unwrap());
+
+    // Adding a layer without spawning an entity for it is reported.
+    world
+        .get_mut::<CompositeAnimator>(parent)
+        .unwrap()
+        .add_layer(SpriteLayer::new("cape", hat_set(), 2))
+        .unwrap();
     assert!(matches!(
-        composite.apply_to_objects(&mut world, &[]),
+        world.update_animations(ms(0)),
         Err(AnimationError::LayerObjectMismatch { .. })
+    ));
+}
+
+#[test]
+fn controller_only_entities_are_animated_and_stale_owners_are_rejected() {
+    let mut world = World::new();
+    let entity = world.spawn_object(Transform2d::default()).unwrap();
+    world.set_sprite(entity, Sprite::new(texture())).unwrap();
+    world
+        .insert(
+            entity,
+            AnimationController::new(character_set(), "walk", Direction::Down).unwrap(),
+        )
+        .unwrap();
+    world.update_animations(ms(250)).unwrap();
+    assert_ne!(world.get::<Sprite>(entity).unwrap().region, region(0, 0));
+
+    world.destroy(entity).unwrap();
+    assert!(matches!(
+        world.spawn_animation_layers(entity, &Sprite::new(texture())),
+        Err(AnimationError::MissingAnimator(_))
     ));
 }
 

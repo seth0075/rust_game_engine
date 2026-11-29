@@ -385,8 +385,8 @@ fn gpu_queued_primitives_and_screen_sprites_preserve_order_and_cull_world_sprite
 #[ignore = "requires a working GPU adapter"]
 fn gpu_tilemap_renders_atlas_regions_and_layer_visibility() {
     use crate::{
-        ChunkTile, ChunkedTilemap, GameObject, Grid, GridCoord, ObjectWorld, TextureFilter,
-        TextureRegion, TileDefinition, TileId, TileProperties, Tilemap, Tileset, Transform2d,
+        ChunkTile, ChunkedTilemap, Grid, GridCoord, TextureFilter, TextureRegion, TileDefinition,
+        TileId, TileProperties, Tilemap, Tileset, Transform2d, World,
     };
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
@@ -540,20 +540,17 @@ fn gpu_tilemap_renders_atlas_regions_and_layer_visibility() {
     let cached = render(&scene, &mut renderer);
     assert_eq!(cached, hidden);
 
-    let mut objects = ObjectWorld::new();
-    let mut parent = GameObject::new();
-    parent
-        .set_transform(Transform2d {
+    let mut objects = World::new();
+    let parent = objects
+        .spawn_object(Transform2d {
             position: Vec2::new(1.0, 0.0),
             scale: Vec2::new(2.0, 1.0),
             ..Transform2d::default()
         })
         .unwrap();
-    let parent = objects.create(parent).unwrap();
     for (offset, x) in [(-0.5, 0), (0.0, 1)] {
-        let mut object = GameObject::new();
-        object
-            .set_transform(Transform2d {
+        let child = objects
+            .spawn_object(Transform2d {
                 position: Vec2::new(offset, 0.0),
                 ..Transform2d::default()
             })
@@ -567,12 +564,11 @@ fn gpu_tilemap_renders_atlas_regions_and_layer_visibility() {
         };
         sprite.size = [0.5, 1.0];
         sprite.origin = [0.0, 0.0];
-        object.set_sprite(Some(sprite)).unwrap();
-        let child = objects.create(object).unwrap();
+        objects.set_sprite(child, sprite).unwrap();
         objects.set_parent(child, Some(parent)).unwrap();
     }
     let mut scene = RenderScene::default();
     scene.set_camera(camera.clone());
-    objects.draw(&mut scene).unwrap();
+    objects.draw_sprites(&mut scene).unwrap();
     assert_eq!(render(&scene, &mut renderer), hidden);
 }

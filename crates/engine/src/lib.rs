@@ -9,6 +9,7 @@ mod animation;
 mod application;
 mod camera;
 mod collision;
+mod ecs;
 mod graphics;
 mod grid;
 mod input;
@@ -21,13 +22,18 @@ mod time;
 mod window;
 pub use animation::{
     AnimationClip, AnimationController, AnimationError, AnimationEvent, AnimationFrame,
-    AnimationSet, AnimationState, Animator, CompositeAnimator, LayerFrame, SpriteLayer,
+    AnimationLayers, AnimationSet, AnimationState, Animator, CompositeAnimator, LayerFrame,
+    SpriteLayer,
 };
 pub use application::{Application, ApplicationError, ApplicationResult};
 pub use camera::{Bounds2, Camera2d, CameraError, CameraRenderMode, Viewport};
 pub use collision::{
     Aabb, Axis, AxisSweep, BodyKind, Collider, CollisionError, CollisionEvent, CollisionEventKind,
     CollisionWorld, RayCell, RayHit, SpatialHash, TileMove, TileRayHit, grid_ray_cells,
+};
+pub use ecs::{
+    Access, Binder, Component, ComponentRegistry, Driver, EcsError, Entities, Entity,
+    ErasedStorage, Query, ReadOnlyQuery, SparseSet, With, Without, World,
 };
 pub use glam::{Mat4, Vec2};
 pub use graphics::{
@@ -45,7 +51,7 @@ pub use map::{
 pub use movement::{
     Character, Direction, MovementConfig, MovementError, MovementInput, MovementState,
 };
-pub use object::{GameObject, ObjectError, ObjectId, ObjectWorld, Transform2d};
+pub use object::{Children, ObjectError, Parent, RenderLayer, Transform2d, Visibility};
 pub use sprite::{Atlas, Sprite, SpriteError, Texture, TextureFilter, TextureRegion};
 pub use tilemap::{
     CHUNK_SIZE, ChunkCoord, ChunkMapError, ChunkTile, ChunkedTilemap, TileCollision,

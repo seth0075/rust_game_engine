@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use super::{AnimationController, AnimationError, AnimationEvent, AnimationSet};
 use crate::{
-    Direction, GameObject, MovementState, ObjectId, ObjectWorld, Sprite, Texture, TextureRegion,
-    Transform2d, Vec2,
+    Character, Component, Direction, Entity, MovementState, Sprite, Texture, TextureRegion,
+    Transform2d, Vec2, Without, World,
 };
 
 /// An overlay drawn on top of a base character: clothing, equipment, a hat.
@@ -146,67 +146,148 @@ impl CompositeAnimator {
             flip_x,
         })
     }
+}
 
-    /// Creates one child object per layer under `parent`, in layer order.
+impl Component for CompositeAnimator {}
+
+/// The child entities that draw a [`CompositeAnimator`]'s layers, in layer order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnimationLayers(Vec<Entity>);
+
+impl AnimationLayers {
+    /// The layer entities.
+    pub fn entities(&self) -> &[Entity] {
+        &self.0
+    }
+}
+
+impl Component for AnimationLayers {}
+
+// Animation "systems" are plain methods on `World`: they query the
+// components they need and act on every matching entity.
+impl World {
+    /// Creates one child entity per layer of the entity's [`CompositeAnimator`].
     ///
     /// `template` supplies size, origin, tint, and similar sprite settings.
-    pub fn create_layer_objects(
-        &self,
-        world: &mut ObjectWorld,
-        parent: ObjectId,
+    /// The children are remembered in an [`AnimationLayers`] component.
+    pub fn spawn_animation_layers(
+        &mut self,
+        entity: Entity,
         template: &Sprite,
-    ) -> Result<Vec<ObjectId>, AnimationError> {
-        let mut ids = Vec::with_capacity(self.layers.len());
-        for layer in &self.layers {
+    ) -> Result<Vec<Entity>, AnimationError> {
+        let animator = self
+            .get::<CompositeAnimator>(entity)
+            .ok_or(AnimationError::MissingAnimator(entity))?
+            .clone();
+        let mut children = Vec::with_capacity(animator.layers.len());
+        for layer in &animator.layers {
             let mut sprite = template.clone();
-            if let Some(frame) = self.frame_of(layer) {
+            if let Some(frame) = animator.frame_of(layer) {
                 sprite.texture = frame.texture;
                 sprite.region = frame.region;
                 sprite.flip_x = frame.flip_x;
             } else {
                 sprite.texture = layer.set.texture().clone();
             }
-            let mut object = GameObject::new();
-            object.set_transform(Transform2d {
+            let child = self.spawn_object(Transform2d {
                 position: layer.offset,
                 ..Transform2d::default()
             })?;
-            object.set_sprite(Some(sprite))?;
-            object.set_layer(layer.render_layer);
-            let id = world.create(object)?;
-            world.set_parent(id, Some(parent))?;
-            ids.push(id);
+            self.set_sprite(child, sprite)?;
+            self.set_layer(child, layer.render_layer)?;
+            self.set_parent(child, Some(entity))?;
+            children.push(child);
         }
-        Ok(ids)
+        self.insert(entity, AnimationLayers(children.clone()))
+            .map_err(crate::ObjectError::from)?;
+        Ok(children)
     }
 
-    /// Updates the layer objects made by [`Self::create_layer_objects`].
-    pub fn apply_to_objects(
-        &self,
-        world: &mut ObjectWorld,
-        objects: &[ObjectId],
-    ) -> Result<(), AnimationError> {
-        if objects.len() != self.layers.len() {
-            return Err(AnimationError::LayerObjectMismatch {
-                expected: self.layers.len(),
-                actual: objects.len(),
-            });
+    /// Chooses each animator's animation from its entity's [`Character`] state.
+    pub fn play_movement_animations(&mut self) -> Result<(), AnimationError> {
+        let mut failure = None;
+        self.query_mut::<(&mut CompositeAnimator, &Character)>(|_, (animator, character)| {
+            if let Err(error) = animator.play_movement(character.state(), character.facing()) {
+                failure.get_or_insert(error);
+            }
+        })
+        .map_err(crate::ObjectError::from)?;
+        failure.map_or(Ok(()), Err)
+    }
+
+    /// Advances every animator, copies the current frames onto sprites, and
+    /// returns the events raised this step along with the entity they came from.
+    ///
+    /// Handles entities with a [`CompositeAnimator`] (updating their own
+    /// [`Sprite`] and their [`AnimationLayers`]) and entities that only have
+    /// an [`AnimationController`].
+    pub fn update_animations(
+        &mut self,
+        delta: Duration,
+    ) -> Result<Vec<(Entity, AnimationEvent)>, AnimationError> {
+        let mut events = Vec::new();
+        let mut failure = None;
+        // Layer sprites are edited after the query: the query holds the
+        // world borrowed, so other entities cannot be touched inside it.
+        let mut layer_updates = Vec::new();
+        self.query_mut::<(
+            &mut CompositeAnimator,
+            Option<&mut Sprite>,
+            Option<&AnimationLayers>,
+        )>(|entity, (animator, sprite, layers)| {
+            match animator.update(delta) {
+                Ok(raised) => events.extend(raised.into_iter().map(|event| (entity, event))),
+                Err(error) => {
+                    failure.get_or_insert(error);
+                    return;
+                }
+            }
+            if let Some(sprite) = sprite {
+                animator.base().apply_to_sprite(sprite);
+            }
+            if let Some(layers) = layers {
+                if layers.0.len() != animator.layers.len() {
+                    failure.get_or_insert(AnimationError::LayerObjectMismatch {
+                        expected: animator.layers.len(),
+                        actual: layers.0.len(),
+                    });
+                    return;
+                }
+                for (layer, child) in animator.layers.iter().zip(&layers.0) {
+                    layer_updates.push((*child, animator.frame_of(layer)));
+                }
+            }
+        })
+        .map_err(crate::ObjectError::from)?;
+        if let Some(error) = failure {
+            return Err(error);
         }
-        for (layer, id) in self.layers.iter().zip(objects) {
-            let frame = self.frame_of(layer);
-            let object = world
-                .get_mut(*id)
-                .ok_or(crate::ObjectError::UnknownObject(*id))?;
-            object.set_visible(frame.is_some());
-            let (Some(frame), Some(sprite)) = (frame, object.sprite().cloned()) else {
-                continue;
-            };
-            let mut sprite = sprite;
-            sprite.texture = frame.texture;
-            sprite.region = frame.region;
-            sprite.flip_x = frame.flip_x;
-            object.set_sprite(Some(sprite))?;
+        for (child, frame) in layer_updates {
+            self.set_visible(child, frame.is_some())?;
+            if let (Some(frame), Some(sprite)) = (frame, self.get_mut::<Sprite>(child)) {
+                sprite.texture = frame.texture;
+                sprite.region = frame.region;
+                sprite.flip_x = frame.flip_x;
+            }
         }
-        Ok(())
+
+        self.query_mut::<(
+            &mut AnimationController,
+            Option<&mut Sprite>,
+            Without<CompositeAnimator>,
+        )>(|entity, (controller, sprite, _)| {
+            match controller.update(delta) {
+                Ok(raised) => events.extend(raised.into_iter().map(|event| (entity, event))),
+                Err(error) => {
+                    failure.get_or_insert(error);
+                    return;
+                }
+            }
+            if let Some(sprite) = sprite {
+                controller.apply_to_sprite(sprite);
+            }
+        })
+        .map_err(crate::ObjectError::from)?;
+        failure.map_or(Ok(events), Err)
     }
 }

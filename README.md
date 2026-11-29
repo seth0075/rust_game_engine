@@ -620,45 +620,74 @@ south, southeast, from bit 0 to bit 7. Paint connected cells with
 `paint_autotile`; only cells in the same group connect. Animation and autotile
 rules are runtime APIs; the native JSON format does not define them.
 
+## Entity component system
+
+Game state lives in a `World`: **entities** are bare identities, **components**
+are plain data attached to them (any type with `impl Component for T {}`), and
+**systems** are functions that query the world.
+
+- **Entities.** `world.spawn()` allocates an `Entity { index, generation }`.
+  Despawning frees the index for reuse and bumps its generation, so an old
+  handle to a recycled slot is detected as stale (`is_alive` is false and
+  operations return `EcsError::InvalidEntity`) instead of touching the new
+  entity.
+- **Storage.** Each component type has its own `SparseSet<T>`: a sparse index
+  from entity to a position in a dense array. Insert, remove, and lookup are
+  O(1), iteration is over a packed array, and adding or removing components
+  at runtime is cheap, which suits a game where components change often. A
+  `ComponentRegistry` keeps one set per type behind the type-erased
+  `ErasedStorage` trait (found by `TypeId`), which is how `despawn` removes an
+  entity's components without knowing their types.
+- **Components.** `insert`, `remove`, `has`, `get`, `get_mut`, and `count`.
+- **Queries.** `world.query::<(&A, &B)>()` yields entities that have all the
+  listed components; `query_mut::<(&mut A, &B)>()` allows mutation. `Option<&T>`
+  is an optional component, and `With<T>` / `Without<T>` filter without
+  borrowing. `query_one` and `query_one_mut` target a single entity. Asking
+  for the same component twice with any mutable use returns
+  `EcsError::QueryConflict`, so aliasing is rejected without `unsafe` code.
+
+The old `GameObject`/`ObjectWorld` types are gone: transforms, sprites,
+characters, colliders, and animators are all components, and movement,
+collision, and animation are systems over a `World`.
+
 ## Game objects and transforms
 
-`ObjectWorld` owns `GameObject`s and gives each a stable `ObjectId`. IDs are
-unique within their world, are not reused after destruction, and should not be
-used to look up objects in another world. An object starts visible with an
-identity local transform, no sprite, and rendering layer zero.
+Game objects are [entities](#entity-component-system) in a `World`; there is no
+separate object type. The object components are `Transform2d` (the local
+transform), `Parent`, `Children`, `Visibility`, `RenderLayer`, and `Sprite`.
+A missing `Transform2d` counts as identity, a missing `Visibility` as visible,
+and a missing `RenderLayer` as layer zero. `World::spawn_object` creates an
+entity with a transform, and helpers such as `set_sprite`, `set_layer`, and
+`set_parent` add and validate components.
 
 ```rust
-use rust_game_engine::{GameObject, ObjectId, ObjectWorld, Sprite, Transform2d, Vec2};
+use rust_game_engine::{Entity, Sprite, Transform2d, Vec2, World};
 
-fn make_objects(sprite: Sprite) -> Result<(ObjectWorld, ObjectId), Box<dyn std::error::Error>> {
-    let mut world = ObjectWorld::new();
-    let mut parent = GameObject::new();
-    parent.set_transform(Transform2d {
+fn make_objects(sprite: Sprite) -> Result<(World, Entity), Box<dyn std::error::Error>> {
+    let mut world = World::new();
+    let parent = world.spawn_object(Transform2d {
         position: Vec2::new(40.0, 20.0),
         rotation: 0.5,
         ..Transform2d::default()
     })?;
-    let parent_id = world.create(parent)?;
-
-    let mut child = GameObject::new();
-    child.set_transform(Transform2d {
+    let child = world.spawn_object(Transform2d {
         position: Vec2::new(16.0, 0.0),
         ..Transform2d::default()
     })?;
-    child.set_sprite(Some(sprite))?;
-    child.set_layer(1);
-    let child_id = world.create(child)?;
-    world.set_parent(child_id, Some(parent_id))?;
-    Ok((world, parent_id))
+    world.set_sprite(child, sprite)?;
+    world.set_layer(child, 1)?;
+    world.set_parent(child, Some(parent))?;
+    Ok((world, parent))
 }
 ```
 
-Look up objects with `get` or `get_mut`; each returns `None` for a missing ID.
-Use `set_transform`, `set_sprite`, `set_visible`, and `set_layer` to edit an
-object. `set_parent(child, None)` detaches it. Reparenting keeps the child's
-local transform, so its world position can change. Cycles are rejected.
-`destroy(id)` removes the object and all descendants and returns the number
-removed; previously held IDs no longer refer to those objects.
+Read components with `world.get::<Transform2d>(entity)`; it returns `None` for
+a missing or stale entity. Use `set_transform`, `set_sprite`, `set_visible`, and
+`set_layer` to edit an object. `set_parent(child, None)` detaches it.
+Reparenting keeps the child's local transform, so its world position can
+change. Cycles are rejected. `destroy(entity)` removes the entity and all
+descendants and returns the number removed; previously held entities become
+invalid (see generations below). Plain `despawn` removes only one entity.
 
 Positions use X-right, Y-up world units; rotations are counterclockwise radians
 and scale components must be positive. Local matrices apply scale, rotation,
@@ -666,40 +695,42 @@ then translation. World matrices compose all ancestors with the local matrix;
 `world_transform` returns the full matrix because nested nonuniform scales and
 rotations can produce shear. A sprite's own position, rotation, scale, size,
 and pivot are relative to its object. Hidden parents hide all descendants;
-`visible` returns the object's own flag and `world_visible` includes ancestors.
+`world_visible` includes ancestors.
 Invalid transforms, cycles, and nonrepresentable composed matrices return errors.
 
-In the render callback, set the camera and call `world.draw(scene)?`. Objects
+In the render callback, set the camera and call `world.draw_sprites(scene)?`. Objects
 draw on their individual layers, sorted by descending world Y of the object
-origin within each layer; equal depths retain creation order. The sort covers
+origin within each layer; equal depths are ordered by entity. The sort covers
 objects submitted by that call. To interleave them by Y with tilemaps, ordinary
-sprites, or other object worlds, also call `scene.set_y_sort(layer, true)` for
+sprites, or other worlds, also call `scene.set_y_sort(layer, true)` for
 the relevant layers. This enables Y sorting for every world-space and
 screen-space command on those layers, as described in the renderer API.
 Imported map objects remain data; they are not automatically game objects.
 
 ## Character movement
 
-`Character` controls an existing unparented object using fixed simulation
+`Character` is a component on an existing unparented entity, updated using fixed simulation
 updates. `MovementInput::from_actions` reads the `up`, `down`, `left`, `right`,
 and `run` actions from an active input context. Alternatively, construct input
 with `MovementInput::new` from held and newly pressed vectors whose components
 are between -1 and 1. X increases right and Y increases up.
 
 ```rust
-use rust_game_engine::{ApplicationResult, Character, Input, MovementInput, ObjectWorld, Time};
+use rust_game_engine::{ApplicationResult, Entity, Input, MovementInput, Time, World};
 
 fn update_player(
-    player: &mut Character,
-    world: &mut ObjectWorld,
+    world: &mut World,
+    player: Entity,
     input: &Input,
     time: &Time,
 ) -> ApplicationResult {
     let movement = MovementInput::from_actions(input, "gameplay")?;
-    player.fixed_update(world, movement, time.fixed_delta())?;
+    world.fixed_update_character(player, movement, time.fixed_delta())?;
     Ok(())
 }
 ```
+
+Attach the controller once with `world.add_character(entity, config)`.
 
 Call this from `fixed_update_with_input`, with the five actions configured in
 the active `gameplay` context. `MovementConfig` specifies walking and running
@@ -717,16 +748,16 @@ between fixed updates, at the cost of a fixed step of visual latency. The
 sandbox instead renders the latest simulation position for responsiveness.
 Fixed-step sampling and pixel rasterization can still add a small visible
 delay. Externally changing a controlled object's position causes an
-`OutOfSync` error; recreate its controller to reposition it. To stop at walls,
-call `fixed_update_with_tiles` instead (see Collision).
+`OutOfSync` error; call `add_character` again to reposition it. To stop at walls,
+call `fixed_update_character_with_tiles` instead (see Collision).
 
 ## Collision
 
 Collision uses axis-aligned boxes (`Aabb`) in world units. A box includes its
 minimum edges and excludes its maximum edges, so boxes that only touch do not
 overlap. `Aabb::intersects`, `contains_point`, and `draw_debug` (an outline)
-are the basic tools. A `Collider` is a box attached to a game object with
-`GameObject::set_collider`: `offset` is its center relative to the object's
+are the basic tools. A `Collider` is a component: a box attached to an entity with
+`World::set_collider`: `offset` is its center relative to the entity's
 world position and `size` its width and height. Colliders ignore rotation and
 scale so they stay axis-aligned.
 
@@ -740,7 +771,7 @@ through thin walls, and a box moves freely along a wall it only touches (it
 slides). The map's edge is a wall. Only `Tilemap` is supported, not
 `ChunkedTilemap`.
 
-**Objects.** `CollisionWorld` tracks the colliders in an `ObjectWorld`. Call
+**Objects.** `CollisionWorld` tracks the colliders in a `World`. Call
 `update(&objects)` after objects move; it returns `CollisionEvent`s with kind
 `Enter` or `Exit` for pairs that started or stopped overlapping (including when
 an object is destroyed). Pairs interact only if at least one is
@@ -757,9 +788,9 @@ a grid of buckets so only nearby objects are tested. `grid_ray_cells` lists the
 cells a ray crosses in order and is also used by `Tilemap::raycast`.
 
 ```rust
-use rust_game_engine::{Collider, CollisionWorld, ObjectWorld, Vec2};
+use rust_game_engine::{Collider, CollisionWorld, Vec2, World};
 
-fn check(world: &ObjectWorld, collisions: &mut CollisionWorld) {
+fn check(world: &World, collisions: &mut CollisionWorld) {
     for event in collisions.update(world).unwrap() {
         println!("{:?} {:?} {:?}", event.kind, event.a, event.b);
     }
@@ -801,8 +832,10 @@ Clips are grouped into named states in an `AnimationSet`, one clip per facing
 A `CompositeAnimator` adds `SpriteLayer`s (clothing, equipment, a hat) that use
 the same state names as the base. Each layer samples its own clip at the same
 fraction of the cycle as the base, so layers stay in step even with different
-frame counts. `create_layer_objects` makes child objects of the character and
-`apply_to_objects` updates them each frame; disabled layers are hidden.
+frame counts. Give an entity a `CompositeAnimator`, then
+`World::spawn_animation_layers` makes child entities for the layers, and the
+`play_movement_animations` and `update_animations(delta)` systems choose and
+advance every animator and copy frames onto sprites; disabled layers are hidden.
 
 `AnimationSet::load` reads a TOML file (see [player.toml](assets/player.toml)):
 

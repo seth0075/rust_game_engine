@@ -180,6 +180,8 @@ pub struct Sprite {
     pub filter: TextureFilter,
 }
 
+impl crate::Component for Sprite {}
+
 impl Sprite {
     /// Creates a centered sprite using the whole texture.
     pub fn new(texture: Texture) -> Self {

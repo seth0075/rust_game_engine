@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::spatial::ray_aabb;
 use super::{Aabb, BodyKind, Collider, CollisionError, SpatialHash, grid_ray_cells};
-use crate::{DrawOptions, ObjectId, ObjectWorld, RenderScene, Vec2};
+use crate::{DrawOptions, Entity, ObjectError, RenderScene, Vec2, World};
 
 /// Whether two colliders started or stopped overlapping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,9 +19,9 @@ pub struct CollisionEvent {
     /// Enter or exit.
     pub kind: CollisionEventKind,
     /// First object of the pair.
-    pub a: ObjectId,
+    pub a: Entity,
     /// Second object of the pair.
-    pub b: ObjectId,
+    pub b: Entity,
     /// Whether either collider is a trigger.
     pub trigger: bool,
 }
@@ -30,7 +30,7 @@ pub struct CollisionEvent {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RayHit {
     /// Struck object.
-    pub object: ObjectId,
+    pub object: Entity,
     /// Distance from the ray origin.
     pub distance: f32,
     /// World position where the ray meets the object.
@@ -45,7 +45,7 @@ struct Entry {
     aabb: Aabb,
 }
 
-/// Tracks the colliders of an [`ObjectWorld`], detects overlaps between them,
+/// Tracks the colliders of a [`World`], detects overlaps between them,
 /// and answers spatial queries.
 ///
 /// Call [`update`](Self::update) after objects move. Queries and debug drawing
@@ -54,10 +54,10 @@ struct Entry {
 #[derive(Debug)]
 pub struct CollisionWorld {
     hash: SpatialHash,
-    entries: BTreeMap<ObjectId, Entry>,
+    entries: BTreeMap<Entity, Entry>,
     // The value records whether the pair involved a trigger, so exit events
     // can still report it after an object has been destroyed.
-    contacts: BTreeMap<(ObjectId, ObjectId), bool>,
+    contacts: BTreeMap<(Entity, Entity), bool>,
 }
 
 impl CollisionWorld {
@@ -77,15 +77,16 @@ impl CollisionWorld {
     /// Pairs are only tested when the spatial hash says they share a cell
     /// (the broad phase), when at least one is dynamic, and when each
     /// collider's mask includes the other's layers.
-    pub fn update(&mut self, objects: &ObjectWorld) -> Result<Vec<CollisionEvent>, CollisionError> {
+    pub fn update(&mut self, objects: &World) -> Result<Vec<CollisionEvent>, CollisionError> {
         let mut entries = BTreeMap::new();
         let mut hash = std::mem::replace(&mut self.hash, SpatialHash::new(1.0)?);
         hash.clear();
         let result = (|| {
-            for (id, object) in objects.iter() {
-                let Some(collider) = object.collider() else {
-                    continue;
-                };
+            let mut colliders = Vec::new();
+            objects
+                .query::<&Collider>(|id, collider| colliders.push((id, *collider)))
+                .map_err(ObjectError::from)?;
+            for (id, collider) in colliders {
                 let position = objects
                     .world_transform(id)?
                     .transform_point3(glam::Vec3::ZERO)
@@ -152,17 +153,17 @@ impl CollisionWorld {
     }
 
     /// Returns an object's box as of the last update.
-    pub fn aabb(&self, id: ObjectId) -> Option<Aabb> {
+    pub fn aabb(&self, id: Entity) -> Option<Aabb> {
         self.entries.get(&id).map(|entry| entry.aabb)
     }
 
     /// Returns whether two objects overlapped at the last update.
-    pub fn is_touching(&self, a: ObjectId, b: ObjectId) -> bool {
+    pub fn is_touching(&self, a: Entity, b: Entity) -> bool {
         self.contacts.contains_key(&(a.min(b), a.max(b)))
     }
 
     /// Lists the objects overlapping `id` at the last update, in ID order.
-    pub fn touching(&self, id: ObjectId) -> Vec<ObjectId> {
+    pub fn touching(&self, id: Entity) -> Vec<Entity> {
         self.contacts
             .keys()
             .filter_map(|&(a, b)| match (a == id, b == id) {
@@ -176,7 +177,7 @@ impl CollisionWorld {
     }
 
     /// Lists objects whose boxes overlap `rect` and whose layers match `mask`.
-    pub fn query_rect(&self, rect: &Aabb, mask: u32) -> Result<Vec<ObjectId>, CollisionError> {
+    pub fn query_rect(&self, rect: &Aabb, mask: u32) -> Result<Vec<Entity>, CollisionError> {
         Ok(self
             .hash
             .query(rect)?
@@ -195,7 +196,7 @@ impl CollisionWorld {
         center: Vec2,
         radius: f32,
         mask: u32,
-    ) -> Result<Vec<ObjectId>, CollisionError> {
+    ) -> Result<Vec<Entity>, CollisionError> {
         if !center.is_finite() || !radius.is_finite() || radius <= 0.0 {
             return Err(CollisionError::InvalidSize);
         }

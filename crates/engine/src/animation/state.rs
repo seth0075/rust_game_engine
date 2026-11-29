@@ -178,6 +178,8 @@ pub struct AnimationController {
     animator: Animator,
 }
 
+impl crate::Component for AnimationController {}
+
 impl AnimationController {
     /// Starts in `state` facing `direction`.
     pub fn new(

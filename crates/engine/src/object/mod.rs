@@ -1,14 +1,13 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    Collider, DrawOptions, Mat4, RenderScene, Sprite, SpriteDrawCommand, SpriteError, Vec2,
+    Collider, Component, DrawOptions, EcsError, Entity, Mat4, RenderScene, Sprite,
+    SpriteDrawCommand, SpriteError, Vec2, World,
 };
 
-/// A game object's identifier. IDs are unique within the world that created them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ObjectId(u64);
-
 /// A local 2D transform: translation, then counterclockwise rotation, then scale.
+///
+/// As a component it is the entity's transform relative to its parent.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Transform2d {
     /// Position relative to the parent, or world position without a parent.
@@ -29,6 +28,9 @@ impl Default for Transform2d {
     }
 }
 
+// An empty `impl` is all a type needs to become a component.
+impl Component for Transform2d {}
+
 impl Transform2d {
     fn matrix(self) -> Result<Mat4, ObjectError> {
         if !self.position.is_finite()
@@ -48,126 +50,58 @@ impl Transform2d {
     }
 }
 
-/// An object with a local transform, optional sprite, and hierarchy links.
-#[derive(Debug)]
-pub struct GameObject {
-    transform: Transform2d,
-    sprite: Option<Sprite>,
-    collider: Option<Collider>,
-    visible: bool,
-    layer: i32,
-    parent: Option<ObjectId>,
-    children: Vec<ObjectId>,
-}
+/// Marks an entity as a child. The field is private so the link can only be
+/// changed through [`World::set_parent`], which keeps [`Children`] in sync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Parent(Entity);
 
-impl Default for GameObject {
-    fn default() -> Self {
-        Self {
-            transform: Transform2d::default(),
-            sprite: None,
-            collider: None,
-            visible: true,
-            layer: 0,
-            parent: None,
-            children: Vec::new(),
-        }
+impl Parent {
+    /// The parent entity.
+    pub fn entity(self) -> Entity {
+        self.0
     }
 }
 
-impl GameObject {
-    /// Creates a visible object with an identity local transform and no sprite.
-    pub fn new() -> Self {
-        Self::default()
-    }
+impl Component for Parent {}
 
-    /// Returns the object's local transform.
-    pub fn transform(&self) -> Transform2d {
-        self.transform
-    }
+/// The direct children of an entity, in the order they were parented.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Children(Vec<Entity>);
 
-    /// Replaces the local transform after validating all components.
-    pub fn set_transform(&mut self, transform: Transform2d) -> Result<(), ObjectError> {
-        transform.matrix()?;
-        self.transform = transform;
-        Ok(())
-    }
-
-    /// Returns the attached sprite, if any.
-    pub fn sprite(&self) -> Option<&Sprite> {
-        self.sprite.as_ref()
-    }
-
-    /// Attaches, replaces, or removes a sprite. Sprite transforms are object-local.
-    pub fn set_sprite(&mut self, sprite: Option<Sprite>) -> Result<(), ObjectError> {
-        if let Some(sprite) = &sprite {
-            sprite.validate()?;
-        }
-        self.sprite = sprite;
-        Ok(())
-    }
-
-    /// Returns the attached collider, if any.
-    pub fn collider(&self) -> Option<Collider> {
-        self.collider
-    }
-
-    /// Attaches, replaces, or removes a collider after validating it.
-    pub fn set_collider(&mut self, collider: Option<Collider>) -> Result<(), ObjectError> {
-        if let Some(collider) = &collider {
-            collider
-                .validate()
-                .map_err(|_| ObjectError::InvalidCollider)?;
-        }
-        self.collider = collider;
-        Ok(())
-    }
-
-    /// Returns this object's own visibility, excluding its ancestors.
-    pub fn visible(&self) -> bool {
-        self.visible
-    }
-
-    /// Sets this object's visibility; hidden parents hide their descendants.
-    pub fn set_visible(&mut self, visible: bool) {
-        self.visible = visible;
-    }
-
-    /// Returns the sprite's rendering layer.
-    pub fn layer(&self) -> i32 {
-        self.layer
-    }
-
-    /// Sets the rendering layer; lower layers draw first.
-    pub fn set_layer(&mut self, layer: i32) {
-        self.layer = layer;
-    }
-
-    /// Returns the parent, if any.
-    pub fn parent(&self) -> Option<ObjectId> {
-        self.parent
-    }
-
-    /// Returns direct children in the order they were parented.
-    pub fn children(&self) -> &[ObjectId] {
-        &self.children
+impl Children {
+    /// The child entities.
+    pub fn as_slice(&self) -> &[Entity] {
+        &self.0
     }
 }
+
+impl Component for Children {}
+
+/// An entity's own visibility. Entities without this component are visible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Visibility(pub bool);
+
+impl Component for Visibility {}
+
+/// The rendering layer of an entity's sprite; lower layers draw first.
+/// Entities without this component use layer 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RenderLayer(pub i32);
+
+impl Component for RenderLayer {}
 
 /// Errors creating, editing, transforming, or drawing objects.
 #[derive(Debug, thiserror::Error)]
 pub enum ObjectError {
-    /// An ID is not present in this world.
-    #[error("object {0:?} does not exist in this world")]
-    UnknownObject(ObjectId),
+    /// An entity operation failed, for example because the entity was destroyed.
+    #[error(transparent)]
+    Ecs(#[from] EcsError),
     /// Reparenting would create a cycle.
     #[error("parenting would create an object hierarchy cycle")]
     HierarchyCycle,
     /// A transform is nonfinite, has a nonpositive scale, or overflows.
     #[error("object transform must be finite with positive scale")]
     InvalidTransform,
-    /// The world's identifier counter is exhausted.
-    #[error("object identifier space is exhausted")]
-    IdExhausted,
     /// A collider is nonfinite or has a nonpositive size.
     #[error("object collider must be finite with positive size")]
     InvalidCollider,
@@ -176,171 +110,187 @@ pub enum ObjectError {
     Sprite(#[from] SpriteError),
 }
 
-/// Owns objects and their parent-child relationships.
-#[derive(Debug, Default)]
-pub struct ObjectWorld {
-    objects: BTreeMap<ObjectId, GameObject>,
-    next_id: u64,
-}
-
-impl ObjectWorld {
-    /// Creates an empty world.
-    pub fn new() -> Self {
-        Self::default()
+// Game-object behavior lives in a second `impl` block on `World`. Rust allows
+// a type's methods to be split across blocks, even in different modules of
+// the same crate.
+impl World {
+    /// Creates an entity with a validated local transform.
+    pub fn spawn_object(&mut self, transform: Transform2d) -> Result<Entity, ObjectError> {
+        transform.matrix()?;
+        let entity = self.spawn()?;
+        self.insert(entity, transform)?;
+        Ok(entity)
     }
 
-    /// Adds an independent object and returns its world-scoped ID.
-    pub fn create(&mut self, object: GameObject) -> Result<ObjectId, ObjectError> {
-        let next = self
-            .next_id
-            .checked_add(1)
-            .ok_or(ObjectError::IdExhausted)?;
-        let id = ObjectId(self.next_id);
-        self.next_id = next;
-        self.objects.insert(id, object);
-        Ok(id)
+    /// Replaces the local transform after validating it.
+    pub fn set_transform(
+        &mut self,
+        entity: Entity,
+        transform: Transform2d,
+    ) -> Result<(), ObjectError> {
+        transform.matrix()?;
+        self.insert(entity, transform)?;
+        Ok(())
     }
 
-    /// Iterates over every object in ID order.
-    pub fn iter(&self) -> impl Iterator<Item = (ObjectId, &GameObject)> {
-        self.objects.iter().map(|(&id, object)| (id, object))
+    /// Attaches or replaces a sprite. Sprite transforms are object-local.
+    pub fn set_sprite(&mut self, entity: Entity, sprite: Sprite) -> Result<(), ObjectError> {
+        sprite.validate()?;
+        self.insert(entity, sprite)?;
+        Ok(())
     }
 
-    /// Looks up an object by ID.
-    pub fn get(&self, id: ObjectId) -> Option<&GameObject> {
-        self.objects.get(&id)
+    /// Attaches or replaces a collider after validating it.
+    pub fn set_collider(&mut self, entity: Entity, collider: Collider) -> Result<(), ObjectError> {
+        collider
+            .validate()
+            .map_err(|_| ObjectError::InvalidCollider)?;
+        self.insert(entity, collider)?;
+        Ok(())
     }
 
-    /// Looks up an object for editing. Hierarchy links can only be changed through the world.
-    pub fn get_mut(&mut self, id: ObjectId) -> Option<&mut GameObject> {
-        self.objects.get_mut(&id)
+    /// Sets this object's visibility; hidden parents hide their descendants.
+    pub fn set_visible(&mut self, entity: Entity, visible: bool) -> Result<(), ObjectError> {
+        self.insert(entity, Visibility(visible))?;
+        Ok(())
+    }
+
+    /// Sets the rendering layer; lower layers draw first.
+    pub fn set_layer(&mut self, entity: Entity, layer: i32) -> Result<(), ObjectError> {
+        self.insert(entity, RenderLayer(layer))?;
+        Ok(())
+    }
+
+    /// Returns the parent, if any.
+    pub fn parent(&self, entity: Entity) -> Option<Entity> {
+        self.get::<Parent>(entity).map(|parent| parent.0)
+    }
+
+    /// Returns direct children in the order they were parented.
+    pub fn children(&self, entity: Entity) -> &[Entity] {
+        self.get::<Children>(entity)
+            .map_or(&[], |children| children.as_slice())
     }
 
     /// Changes a parent without changing the child's local transform.
-    pub fn set_parent(
-        &mut self,
-        child: ObjectId,
-        parent: Option<ObjectId>,
-    ) -> Result<(), ObjectError> {
-        let current = self
-            .objects
-            .get(&child)
-            .ok_or(ObjectError::UnknownObject(child))?
-            .parent;
+    pub fn set_parent(&mut self, child: Entity, parent: Option<Entity>) -> Result<(), ObjectError> {
+        self.require_alive(child)?;
+        if let Some(parent) = parent {
+            self.require_alive(parent)?;
+        }
         let mut ancestor = parent;
-        while let Some(id) = ancestor {
-            if id == child {
+        while let Some(entity) = ancestor {
+            if entity == child {
                 return Err(ObjectError::HierarchyCycle);
             }
-            ancestor = self
-                .objects
-                .get(&id)
-                .ok_or(ObjectError::UnknownObject(id))?
-                .parent;
+            ancestor = self.parent(entity);
         }
+        let current = self.parent(child);
         if current == parent {
             return Ok(());
         }
-        if let Some(old) = current {
-            self.objects
-                .get_mut(&old)
-                .expect("parent exists")
-                .children
-                .retain(|id| *id != child);
+        if let Some(old) = current
+            && let Some(children) = self.get_mut::<Children>(old)
+        {
+            children.0.retain(|entity| *entity != child);
         }
-        if let Some(parent) = parent {
-            self.objects
-                .get_mut(&parent)
-                .expect("new parent exists")
-                .children
-                .push(child);
+        match parent {
+            Some(parent) => {
+                match self.get_mut::<Children>(parent) {
+                    Some(children) => children.0.push(child),
+                    None => {
+                        self.insert(parent, Children(vec![child]))?;
+                    }
+                }
+                self.insert(child, Parent(parent))?;
+            }
+            None => {
+                self.remove::<Parent>(child)?;
+            }
         }
-        self.objects.get_mut(&child).expect("child exists").parent = parent;
         Ok(())
     }
 
     /// Destroys an object and its descendants; returns the number removed.
-    pub fn destroy(&mut self, id: ObjectId) -> Result<usize, ObjectError> {
-        let parent = self
-            .objects
-            .get(&id)
-            .ok_or(ObjectError::UnknownObject(id))?
-            .parent;
-        if let Some(parent) = parent {
-            self.objects
-                .get_mut(&parent)
-                .expect("parent exists")
-                .children
-                .retain(|child| *child != id);
+    ///
+    /// Plain [`World::despawn`] removes one entity only and leaves its
+    /// hierarchy links alone.
+    pub fn destroy(&mut self, entity: Entity) -> Result<usize, ObjectError> {
+        self.require_alive(entity)?;
+        if let Some(parent) = self.parent(entity)
+            && let Some(children) = self.get_mut::<Children>(parent)
+        {
+            children.0.retain(|child| *child != entity);
         }
-        let mut pending = vec![id];
+        let mut pending = vec![entity];
         let mut count = 0;
         while let Some(current) = pending.pop() {
-            let object = self
-                .objects
-                .remove(&current)
-                .expect("hierarchy contains existing objects");
-            pending.extend(object.children);
+            pending.extend_from_slice(self.children(current));
+            self.despawn(current)?;
             count += 1;
         }
         Ok(count)
     }
 
     /// Returns the composed world matrix. It can include shear from nested transforms.
-    pub fn world_transform(&self, id: ObjectId) -> Result<Mat4, ObjectError> {
-        Ok(self.resolve(id, &mut BTreeMap::new())?.0)
+    pub fn world_transform(&self, entity: Entity) -> Result<Mat4, ObjectError> {
+        Ok(self.resolve(entity, &mut BTreeMap::new())?.0)
     }
 
     /// Returns visibility after applying all parent visibility settings.
-    pub fn world_visible(&self, id: ObjectId) -> Result<bool, ObjectError> {
-        Ok(self.resolve(id, &mut BTreeMap::new())?.1)
+    pub fn world_visible(&self, entity: Entity) -> Result<bool, ObjectError> {
+        Ok(self.resolve(entity, &mut BTreeMap::new())?.1)
     }
 
     fn resolve(
         &self,
-        id: ObjectId,
-        resolved: &mut BTreeMap<ObjectId, (Mat4, bool)>,
+        entity: Entity,
+        resolved: &mut BTreeMap<Entity, (Mat4, bool)>,
     ) -> Result<(Mat4, bool), ObjectError> {
         let mut pending = Vec::new();
-        let mut current = Some(id);
+        let mut current = Some(entity);
         let mut inherited = (Mat4::IDENTITY, true);
-        while let Some(id) = current {
-            if let Some(value) = resolved.get(&id) {
+        while let Some(entity) = current {
+            if let Some(value) = resolved.get(&entity) {
                 inherited = *value;
                 break;
             }
-            let object = self
-                .objects
-                .get(&id)
-                .ok_or(ObjectError::UnknownObject(id))?;
-            pending.push(id);
-            current = object.parent;
+            self.require_alive(entity)?;
+            pending.push(entity);
+            current = self.parent(entity);
         }
         // Walk from parent to child so every local matrix is composed once.
-        while let Some(id) = pending.pop() {
-            let object = &self.objects[&id];
-            let matrix = inherited.0 * object.transform.matrix()?;
+        while let Some(entity) = pending.pop() {
+            // A missing transform or visibility component means identity / visible.
+            let local = self
+                .get::<Transform2d>(entity)
+                .copied()
+                .unwrap_or_default()
+                .matrix()?;
+            let own_visible = self.get::<Visibility>(entity).is_none_or(|v| v.0);
+            let matrix = inherited.0 * local;
             if !matrix.is_finite() {
                 return Err(ObjectError::InvalidTransform);
             }
-            inherited = (matrix, inherited.1 && object.visible);
-            resolved.insert(id, inherited);
+            inherited = (matrix, inherited.1 && own_visible);
+            resolved.insert(entity, inherited);
         }
         Ok(inherited)
     }
 
     /// Submits visible sprites, sorted by layer and descending world Y.
     ///
-    /// Equal keys retain object creation order. Objects are sorted among this
+    /// Equal keys are ordered by entity. Entities are sorted among this
     /// call's submissions; enable scene Y sorting to interleave other sprites.
-    pub fn draw(&self, scene: &mut RenderScene) -> Result<usize, ObjectError> {
+    pub fn draw_sprites(&self, scene: &mut RenderScene) -> Result<usize, ObjectError> {
+        let mut drawable = Vec::new();
+        self.query::<(&Sprite, Option<&RenderLayer>)>(|entity, (sprite, layer)| {
+            drawable.push((entity, sprite.clone(), layer.map_or(0, |layer| layer.0)));
+        })?;
         let mut resolved = BTreeMap::new();
         let mut commands = Vec::new();
-        for (&id, object) in &self.objects {
-            let Some(sprite) = &object.sprite else {
-                continue;
-            };
-            let (world, visible) = self.resolve(id, &mut resolved)?;
+        for (entity, sprite, layer) in drawable {
+            let (world, visible) = self.resolve(entity, &mut resolved)?;
             if !visible {
                 continue;
             }
@@ -350,12 +300,13 @@ impl ObjectWorld {
                 return Err(ObjectError::InvalidTransform);
             }
             commands.push((
-                object.layer,
+                entity,
+                layer,
                 sort_y,
                 SpriteDrawCommand {
-                    sprite: sprite.clone(),
+                    sprite,
                     options: DrawOptions {
-                        layer: object.layer,
+                        layer,
                         ..DrawOptions::default()
                     },
                 },
@@ -363,16 +314,18 @@ impl ObjectWorld {
             ));
         }
         commands.sort_by(|a, b| {
-            a.0.cmp(&b.0).then_with(|| {
-                b.1.partial_cmp(&a.1)
-                    .expect("validated world Y values are finite")
-            })
+            a.1.cmp(&b.1)
+                .then_with(|| {
+                    b.2.partial_cmp(&a.2)
+                        .expect("validated world Y values are finite")
+                })
+                .then_with(|| a.0.cmp(&b.0))
         });
         let count = commands.len();
         scene.submit_object_sprites(
             commands
                 .into_iter()
-                .map(|(_, y, command, model)| (command, model, y))
+                .map(|(_, _, y, command, model)| (command, model, y))
                 .collect(),
         )?;
         Ok(count)

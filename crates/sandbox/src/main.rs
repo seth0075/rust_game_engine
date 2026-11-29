@@ -1,10 +1,10 @@
 use rust_game_engine::{
     AnimationController, AnimationEvent, AnimationSet, Application, ApplicationResult, Atlas,
     BodyKind, Camera2d, CameraRenderMode, Character, Collider, CollisionEventKind, CollisionWorld,
-    CompositeAnimator, Direction, DrawOptions, Engine, EngineConfig, GameObject, Grid, GridCoord,
-    Input, InputContext, KeyCode, LoadedMap, MovementConfig, MovementInput, ObjectId, ObjectWorld,
-    Rectangle, RenderScene, RenderSpace, Sprite, SpriteLayer, TextureFilter, TileCollision,
-    TileDefinition, TileId, TileProperties, Tilemap, Tileset, Time, Transform2d, Vec2,
+    CompositeAnimator, Direction, DrawOptions, Engine, EngineConfig, Entity, Grid, GridCoord,
+    Input, InputContext, KeyCode, LoadedMap, MovementConfig, MovementInput, Rectangle, RenderScene,
+    RenderSpace, Sprite, SpriteLayer, TextureFilter, TileCollision, TileDefinition, TileId,
+    TileProperties, Tilemap, Tileset, Time, Transform2d, Vec2, World,
 };
 use std::error::Error;
 use std::io;
@@ -25,18 +25,14 @@ struct Sandbox {
     example_map_path: PathBuf,
     loaded_map: Option<LoadedMap>,
     loaded_map_mode: bool,
-    objects: ObjectWorld,
-    object_root: ObjectId,
+    objects: World,
+    object_root: Entity,
     object_mode: bool,
-    player_world: ObjectWorld,
-    player: ObjectId,
-    character: Character,
+    player_world: World,
+    player: Entity,
     player_enabled: bool,
-    player_collider: Collider,
     collision_world: CollisionWorld,
     collision_mode: bool,
-    animator: CompositeAnimator,
-    hat_objects: Vec<ObjectId>,
 }
 
 impl Sandbox {
@@ -92,30 +88,26 @@ impl Sandbox {
         for x in -4..=-2 {
             tilemap.set_tile(walls, GridCoord::new(x, -1), TileId(3))?;
         }
-        let mut objects = ObjectWorld::new();
-        let mut parent = GameObject::new();
-        parent.set_transform(Transform2d {
+        let mut objects = World::new();
+        let object_root = objects.spawn_object(Transform2d {
             position: Vec2::new(-70.0, 25.0),
             ..Transform2d::default()
         })?;
-        let object_root = objects.create(parent)?;
         for (original, x) in [(&flower, -20.0), (&gem, 20.0)] {
-            let mut object = GameObject::new();
-            object.set_transform(Transform2d {
+            let child = objects.spawn_object(Transform2d {
                 position: Vec2::new(x, 0.0),
                 ..Transform2d::default()
             })?;
             let mut sprite = original.clone();
             sprite.position = [0.0, 0.0];
             sprite.size = [20.0, 20.0];
-            object.set_sprite(Some(sprite))?;
-            object.set_layer(3);
-            let child = objects.create(object)?;
+            objects.set_sprite(child, sprite)?;
+            objects.set_layer(child, 3)?;
             objects.set_parent(child, Some(object_root))?;
         }
-        let mut player_world = ObjectWorld::new();
-        let mut player_object = GameObject::new();
-        player_object.set_transform(Transform2d {
+        // The player is one entity whose behavior comes entirely from its components.
+        let mut player_world = World::new();
+        let player = player_world.spawn_object(Transform2d {
             position: Vec2::new(0.0, -30.0),
             ..Transform2d::default()
         })?;
@@ -129,32 +121,33 @@ impl Sandbox {
         animator.base().apply_to_sprite(&mut player_sprite);
         player_sprite.position = [0.0, 0.0];
         player_sprite.size = [16.0, 16.0];
-        player_object.set_sprite(Some(player_sprite.clone()))?;
-        player_object.set_layer(4);
+        player_world.set_sprite(player, player_sprite.clone())?;
+        player_world.set_layer(player, 4)?;
         // The collider covers the character's feet, so its head can overlap walls.
-        let player_collider = Collider::new(Vec2::new(0.0, -4.0), Vec2::new(10.0, 6.0))?;
-        player_object.set_collider(Some(player_collider))?;
-        let player = player_world.create(player_object)?;
-        let hat_objects =
-            animator.create_layer_objects(&mut player_world, player, &player_sprite)?;
-        let mut zone = GameObject::new();
-        zone.set_transform(Transform2d {
-            position: Vec2::new(-40.0, -30.0),
-            ..Transform2d::default()
-        })?;
-        zone.set_collider(Some(Collider {
-            body: BodyKind::Static,
-            layers: 0b10,
-            trigger: true,
-            ..Collider::new(Vec2::ZERO, Vec2::splat(20.0))?
-        }))?;
-        player_world.create(zone)?;
-        let character = Character::new(
-            &player_world,
+        player_world.set_collider(
+            player,
+            Collider::new(Vec2::new(0.0, -4.0), Vec2::new(10.0, 6.0))?,
+        )?;
+        player_world.insert(player, animator)?;
+        player_world.spawn_animation_layers(player, &player_sprite)?;
+        player_world.add_character(
             player,
             MovementConfig {
                 acceleration: 1800.0,
                 ..MovementConfig::default()
+            },
+        )?;
+        let zone = player_world.spawn_object(Transform2d {
+            position: Vec2::new(-40.0, -30.0),
+            ..Transform2d::default()
+        })?;
+        player_world.set_collider(
+            zone,
+            Collider {
+                body: BodyKind::Static,
+                layers: 0b10,
+                trigger: true,
+                ..Collider::new(Vec2::ZERO, Vec2::splat(20.0))?
             },
         )?;
         Ok(Self {
@@ -177,49 +170,55 @@ impl Sandbox {
             object_mode: false,
             player_world,
             player,
-            character,
             player_enabled: false,
-            player_collider,
             collision_world: CollisionWorld::new(16.0)?,
             collision_mode: false,
-            animator,
-            hat_objects,
         })
     }
 
+    fn character(&self) -> &Character {
+        self.player_world
+            .get::<Character>(self.player)
+            .expect("player has a Character component")
+    }
+
+    fn animator(&self) -> &CompositeAnimator {
+        self.player_world
+            .get::<CompositeAnimator>(self.player)
+            .expect("player has a CompositeAnimator component")
+    }
+
+    fn animator_mut(&mut self) -> &mut CompositeAnimator {
+        self.player_world
+            .get_mut::<CompositeAnimator>(self.player)
+            .expect("player has a CompositeAnimator component")
+    }
+
+    // Re-adding the Character component resets its velocity and state while
+    // keeping the entity where it is.
     fn set_player_enabled(&mut self, enabled: bool) -> ApplicationResult {
-        self.character = Character::new(&self.player_world, self.player, self.character.config())?;
+        let config = self.character().config();
+        self.player_world.add_character(self.player, config)?;
         self.player_enabled = enabled;
         log::info!("Player enabled: {enabled}");
         Ok(())
     }
 
-    // Chooses the animation from the character's movement, advances it, and
-    // copies the current frames onto the player and its overlay objects.
+    // Plays the wave if requested, then runs the animation systems: pick the
+    // animation from movement, advance it, and copy frames onto the sprites.
     fn update_player_animation(&mut self, delta: Duration, wave: bool) -> ApplicationResult {
-        let facing = self.character.facing();
         if wave {
-            self.animator.base_mut().play("wave", facing)?;
+            let facing = self.character().facing();
+            self.animator_mut().base_mut().play("wave", facing)?;
         }
-        self.animator
-            .play_movement(self.character.state(), facing)?;
-        for event in self.animator.update(delta)? {
+        self.player_world.play_movement_animations()?;
+        for (_, event) in self.player_world.update_animations(delta)? {
             match event {
                 AnimationEvent::Frame { name, .. } => log::debug!("Animation event: {name}"),
                 AnimationEvent::Finished => log::info!("Animation finished"),
                 AnimationEvent::Looped => {}
             }
         }
-        let player = self
-            .player_world
-            .get_mut(self.player)
-            .expect("player object exists");
-        if let Some(mut sprite) = player.sprite().cloned() {
-            self.animator.base().apply_to_sprite(&mut sprite);
-            player.set_sprite(Some(sprite))?;
-        }
-        self.animator
-            .apply_to_objects(&mut self.player_world, &self.hat_objects)?;
         Ok(())
     }
 
@@ -286,10 +285,10 @@ impl Sandbox {
             map.tiles.draw_visible(scene, elapsed)?;
         }
         if self.camera_mode && self.object_mode {
-            self.objects.draw(scene)?;
+            self.objects.draw_sprites(scene)?;
         }
         if self.camera_mode && self.player_enabled {
-            self.player_world.draw(scene)?;
+            self.player_world.draw_sprites(scene)?;
             if self.collision_mode {
                 let debug = DrawOptions {
                     layer: 100,
@@ -380,8 +379,8 @@ impl Application for Sandbox {
         }
         if self.camera_mode && self.player_enabled {
             if input.key_pressed(KeyCode::KeyH) {
-                let enabled = !self.animator.layers()[0].enabled;
-                self.animator.set_layer_enabled("hat", enabled)?;
+                let enabled = !self.animator().layers()[0].enabled;
+                self.animator_mut().set_layer_enabled("hat", enabled)?;
                 log::info!("Hat layer: {enabled}");
             }
             self.update_player_animation(time.delta(), input.key_pressed(KeyCode::KeyF))?;
@@ -414,13 +413,12 @@ impl Application for Sandbox {
         self.rectangle.rotation =
             (self.rectangle.rotation + delta).rem_euclid(std::f32::consts::TAU);
         if self.camera_mode && self.object_mode {
-            let parent = self
+            let mut transform = *self
                 .objects
-                .get_mut(self.object_root)
-                .expect("demo parent exists");
-            let mut transform = parent.transform();
+                .get::<Transform2d>(self.object_root)
+                .expect("demo parent has a transform");
             transform.rotation = (transform.rotation + delta).rem_euclid(std::f32::consts::TAU);
-            parent.set_transform(transform)?;
+            self.objects.set_transform(self.object_root, transform)?;
         }
         Ok(())
     }
@@ -431,17 +429,16 @@ impl Application for Sandbox {
         }
         let movement = MovementInput::from_actions(input, PLAYER_CONTEXT)?;
         if self.collision_mode {
-            self.character.fixed_update_with_tiles(
-                &mut self.player_world,
+            self.player_world.fixed_update_character_with_tiles(
+                self.player,
                 movement,
                 time.fixed_delta(),
-                &self.player_collider,
                 &self.tilemap,
             )?;
             self.refresh_collisions()?;
         } else {
-            self.character
-                .fixed_update(&mut self.player_world, movement, time.fixed_delta())?;
+            self.player_world
+                .fixed_update_character(self.player, movement, time.fixed_delta())?;
         }
         Ok(())
     }
@@ -700,10 +697,15 @@ mod tests {
             .draw_scene(&mut with_objects, Duration::ZERO)
             .unwrap();
         assert_ne!(original, with_objects);
-        let parent = sandbox.objects.get_mut(sandbox.object_root).unwrap();
-        let mut transform = parent.transform();
+        let mut transform = *sandbox
+            .objects
+            .get::<Transform2d>(sandbox.object_root)
+            .unwrap();
         transform.rotation = std::f32::consts::FRAC_PI_2;
-        parent.set_transform(transform).unwrap();
+        sandbox
+            .objects
+            .set_transform(sandbox.object_root, transform)
+            .unwrap();
         let mut rotated = RenderScene::default();
         sandbox.draw_scene(&mut rotated, Duration::ZERO).unwrap();
         assert_ne!(with_objects, rotated);
@@ -721,18 +723,13 @@ mod tests {
         sandbox.set_player_enabled(true).unwrap();
         let input = MovementInput::new(Vec2::X, Vec2::X, false).unwrap();
         sandbox
-            .character
-            .fixed_update(
-                &mut sandbox.player_world,
-                input,
-                Duration::from_secs_f32(1.0 / 60.0),
-            )
+            .player_world
+            .fixed_update_character(sandbox.player, input, Duration::from_secs_f32(1.0 / 60.0))
             .unwrap();
         let before = sandbox
             .player_world
-            .get(sandbox.player)
+            .get::<Transform2d>(sandbox.player)
             .unwrap()
-            .transform()
             .position;
         assert!(before.x >= 0.49 && before.x <= 0.51);
         let mut moving_scene = RenderScene::default();
@@ -740,9 +737,9 @@ mod tests {
             .draw_scene(&mut moving_scene, Duration::ZERO)
             .unwrap();
         sandbox
-            .character
-            .fixed_update(
-                &mut sandbox.player_world,
+            .player_world
+            .fixed_update_character(
+                sandbox.player,
                 MovementInput::new(Vec2::ZERO, Vec2::ZERO, false).unwrap(),
                 Duration::from_secs_f32(1.0 / 60.0),
             )
@@ -755,16 +752,15 @@ mod tests {
         assert_eq!(
             sandbox
                 .player_world
-                .get(sandbox.player)
+                .get::<Transform2d>(sandbox.player)
                 .unwrap()
-                .transform()
                 .position,
             before
         );
         sandbox.set_player_enabled(false).unwrap();
         sandbox.set_player_enabled(true).unwrap();
-        assert_eq!(sandbox.character.position(), before);
-        assert_eq!(sandbox.character.velocity(), Vec2::ZERO);
+        assert_eq!(sandbox.character().position(), before);
+        assert_eq!(sandbox.character().velocity(), Vec2::ZERO);
     }
 
     #[test]
@@ -776,32 +772,28 @@ mod tests {
         let atlas = Atlas::load(assets.join("sprites.toml")).unwrap();
         let mut sandbox = Sandbox::new(&atlas, &assets).unwrap();
         sandbox.set_player_enabled(true).unwrap();
-        assert_eq!(sandbox.animator.base().state(), "idle");
+        assert_eq!(sandbox.animator().base().state(), "idle");
         for _ in 0..10 {
             let input = MovementInput::new(Vec2::X, Vec2::X, false).unwrap();
             sandbox
-                .character
-                .fixed_update(
-                    &mut sandbox.player_world,
-                    input,
-                    Duration::from_secs_f32(1.0 / 60.0),
-                )
+                .player_world
+                .fixed_update_character(sandbox.player, input, Duration::from_secs_f32(1.0 / 60.0))
                 .unwrap();
         }
         sandbox
             .update_player_animation(Duration::from_millis(100), false)
             .unwrap();
-        assert_eq!(sandbox.animator.base().state(), "walk");
-        assert_eq!(sandbox.animator.base().direction(), Direction::Right);
+        assert_eq!(sandbox.animator().base().state(), "walk");
+        assert_eq!(sandbox.animator().base().direction(), Direction::Right);
 
         sandbox
             .update_player_animation(Duration::from_millis(10), true)
             .unwrap();
-        assert_eq!(sandbox.animator.base().state(), "wave");
+        assert_eq!(sandbox.animator().base().state(), "wave");
         sandbox
             .update_player_animation(Duration::from_millis(10), false)
             .unwrap();
-        assert_eq!(sandbox.animator.base().state(), "wave");
+        assert_eq!(sandbox.animator().base().state(), "wave");
         // The finished wave hands over to idle, and the next update resumes walking.
         sandbox
             .update_player_animation(Duration::from_secs(1), false)
@@ -809,15 +801,22 @@ mod tests {
         sandbox
             .update_player_animation(Duration::from_millis(10), false)
             .unwrap();
-        assert_eq!(sandbox.animator.base().state(), "walk");
+        assert_eq!(sandbox.animator().base().state(), "walk");
 
-        let hat = sandbox.hat_objects[0];
-        assert!(sandbox.player_world.get(hat).unwrap().visible());
-        sandbox.animator.set_layer_enabled("hat", false).unwrap();
+        let hat = sandbox
+            .player_world
+            .get::<rust_game_engine::AnimationLayers>(sandbox.player)
+            .unwrap()
+            .entities()[0];
+        assert!(sandbox.player_world.world_visible(hat).unwrap());
+        sandbox
+            .animator_mut()
+            .set_layer_enabled("hat", false)
+            .unwrap();
         sandbox
             .update_player_animation(Duration::from_millis(10), false)
             .unwrap();
-        assert!(!sandbox.player_world.get(hat).unwrap().visible());
+        assert!(!sandbox.player_world.world_visible(hat).unwrap());
     }
 
     #[test]
@@ -835,12 +834,11 @@ mod tests {
             let input = MovementInput::new(direction, direction, true).unwrap();
             for _ in 0..240 {
                 sandbox
-                    .character
-                    .fixed_update_with_tiles(
-                        &mut sandbox.player_world,
+                    .player_world
+                    .fixed_update_character_with_tiles(
+                        sandbox.player,
                         input,
                         step,
-                        &sandbox.player_collider,
                         &sandbox.tilemap,
                     )
                     .unwrap();
@@ -852,7 +850,7 @@ mod tests {
         };
         // The wall's left face is at x = 32 and the collider is 10 wide.
         drive(&mut sandbox, Vec2::X, false);
-        assert!((sandbox.character.position().x - 27.0).abs() < 0.01);
+        assert!((sandbox.character().position().x - 27.0).abs() < 0.01);
         assert!(sandbox.collision_world.touching(sandbox.player).is_empty());
         drive(&mut sandbox, -Vec2::X, true);
         assert!(

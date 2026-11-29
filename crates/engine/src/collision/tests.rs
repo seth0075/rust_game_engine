@@ -3,8 +3,8 @@ use std::sync::Arc;
 use super::*;
 use crate::sprite::TextureData;
 use crate::{
-    Character, GameObject, Grid, GridCoord, MovementConfig, MovementInput, ObjectId, ObjectWorld,
-    TileCollision, TileDefinition, TileId, TileProperties, Tilemap, Tileset, Transform2d, Vec2,
+    Character, Entity, Grid, GridCoord, MovementConfig, MovementInput, TileCollision,
+    TileDefinition, TileId, TileProperties, Tilemap, Tileset, Transform2d, Vec2, World,
 };
 use crate::{Texture, TextureFilter, TextureRegion};
 
@@ -56,22 +56,17 @@ fn map(solid: &[(i32, i32)]) -> Tilemap {
     map
 }
 
-fn object(
-    world: &mut ObjectWorld,
-    position: Vec2,
-    configure: impl FnOnce(&mut Collider),
-) -> ObjectId {
+fn object(world: &mut World, position: Vec2, configure: impl FnOnce(&mut Collider)) -> Entity {
     let mut collider = Collider::new(Vec2::ZERO, Vec2::ONE).unwrap();
     configure(&mut collider);
-    let mut object = GameObject::new();
-    object
-        .set_transform(Transform2d {
+    let entity = world
+        .spawn_object(Transform2d {
             position,
             ..Transform2d::default()
         })
         .unwrap();
-    object.set_collider(Some(collider)).unwrap();
-    world.create(object).unwrap()
+    world.set_collider(entity, collider).unwrap();
+    entity
 }
 
 #[test]
@@ -185,19 +180,20 @@ fn map_edges_keep_boxes_inside() {
 
 #[test]
 fn objects_report_enter_and_exit_events_once() {
-    let mut world = ObjectWorld::new();
+    let mut world = World::new();
     let a = object(&mut world, v(0.0, 0.0), |_| {});
     let b = object(&mut world, v(5.0, 0.0), |_| {});
     let mut collisions = CollisionWorld::new(2.0).unwrap();
     assert!(collisions.update(&world).unwrap().is_empty());
 
     world
-        .get_mut(b)
-        .unwrap()
-        .set_transform(Transform2d {
-            position: v(0.5, 0.0),
-            ..Transform2d::default()
-        })
+        .set_transform(
+            b,
+            Transform2d {
+                position: v(0.5, 0.0),
+                ..Transform2d::default()
+            },
+        )
         .unwrap();
     let events = collisions.update(&world).unwrap();
     assert_eq!(
@@ -225,7 +221,7 @@ fn objects_report_enter_and_exit_events_once() {
 
 #[test]
 fn layers_masks_static_bodies_and_triggers_filter_pairs() {
-    let mut world = ObjectWorld::new();
+    let mut world = World::new();
     let player = object(&mut world, v(0.0, 0.0), |c| {
         c.layers = 0b01;
         c.mask = 0b10;
@@ -262,7 +258,7 @@ fn layers_masks_static_bodies_and_triggers_filter_pairs() {
 
 #[test]
 fn child_colliders_follow_their_parent() {
-    let mut world = ObjectWorld::new();
+    let mut world = World::new();
     let parent = object(&mut world, v(20.0, 0.0), |c| c.layers = 0);
     let child = object(&mut world, v(1.0, 0.0), |_| {});
     world.set_parent(child, Some(parent)).unwrap();
@@ -273,7 +269,7 @@ fn child_colliders_follow_their_parent() {
 
 #[test]
 fn rectangle_and_radius_queries_respect_masks() {
-    let mut world = ObjectWorld::new();
+    let mut world = World::new();
     let near = object(&mut world, v(1.0, 1.0), |_| {});
     let far = object(&mut world, v(20.0, 20.0), |_| {});
     let other_layer = object(&mut world, v(1.5, 1.0), |c| c.layers = 0b10);
@@ -308,7 +304,7 @@ fn rectangle_and_radius_queries_respect_masks() {
 
 #[test]
 fn raycasts_find_the_nearest_matching_object() {
-    let mut world = ObjectWorld::new();
+    let mut world = World::new();
     let first = object(&mut world, v(5.0, 0.0), |_| {});
     let second = object(&mut world, v(12.0, 0.0), |_| {});
     let ignored = object(&mut world, v(3.0, 0.0), |c| c.layers = 0b10);
@@ -387,13 +383,13 @@ fn tile_raycast_reports_the_first_solid_tile() {
 
 #[test]
 fn spatial_hash_returns_each_nearby_object_once() {
-    let mut world = ObjectWorld::new();
+    let mut world = World::new();
     let big = object(&mut world, v(0.0, 0.0), |c| c.size = v(9.0, 9.0));
     let far = object(&mut world, v(100.0, 100.0), |_| {});
     let mut hash = SpatialHash::new(2.0).unwrap();
     for id in [big, far] {
-        let collider = world.get(id).unwrap().collider().unwrap();
-        let position = world.get(id).unwrap().transform().position;
+        let collider = *world.get::<Collider>(id).unwrap();
+        let position = world.get::<Transform2d>(id).unwrap().position;
         hash.insert(id, &collider.aabb_at(position).unwrap())
             .unwrap();
     }
@@ -407,26 +403,26 @@ fn spatial_hash_returns_each_nearby_object_once() {
 fn characters_stop_at_solid_tiles_and_keep_sliding() {
     let wall: Vec<_> = (0..10).map(|y| (5, y)).collect();
     let map = map(&wall);
-    let mut world = ObjectWorld::new();
+    let mut world = World::new();
     let id = object(&mut world, v(2.5, 4.5), |_| {});
-    let collider = world.get(id).unwrap().collider().unwrap();
-    let mut character = Character::new(
-        &world,
-        id,
-        MovementConfig {
-            walk_speed: 10.0,
-            run_speed: 10.0,
-            acceleration: 1000.0,
-        },
-    )
-    .unwrap();
+    world
+        .add_character(
+            id,
+            MovementConfig {
+                walk_speed: 10.0,
+                run_speed: 10.0,
+                acceleration: 1000.0,
+            },
+        )
+        .unwrap();
     let step = std::time::Duration::from_millis(16);
     let toward_wall = MovementInput::new(v(1.0, 0.5), v(0.0, 0.0), false).unwrap();
     for _ in 0..120 {
-        character
-            .fixed_update_with_tiles(&mut world, toward_wall, step, &collider, &map)
+        world
+            .fixed_update_character_with_tiles(id, toward_wall, step, &map)
             .unwrap();
     }
+    let character = world.get::<Character>(id).unwrap();
     let position = character.position();
     assert!(
         (position.x - 4.5).abs() < 1e-3,
@@ -445,7 +441,7 @@ fn debug_drawing_submits_outlines() {
     square(0.0, 0.0, 4.0)
         .draw_debug(&mut scene, [1.0; 4], DrawOptions::default())
         .unwrap();
-    let mut world = ObjectWorld::new();
+    let mut world = World::new();
     object(&mut world, v(0.0, 0.0), |_| {});
     let mut collisions = CollisionWorld::new(2.0).unwrap();
     collisions.update(&world).unwrap();
