@@ -64,14 +64,13 @@ fn named_actions_read_held_pressed_and_running_in_fixed_updates() {
 }
 
 #[test]
-fn continuous_movement_normalizes_accelerates_runs_and_decelerates() {
+fn continuous_movement_normalizes_accelerates_and_runs() {
     let mut world = ObjectWorld::new();
     let id = object(&mut world);
     let config = MovementConfig {
         walk_speed: 10.0,
         run_speed: 20.0,
         acceleration: 10.0,
-        deceleration: 20.0,
     };
     let mut player = Character::new(&world, id, config).unwrap();
     player
@@ -98,14 +97,17 @@ fn continuous_movement_normalizes_accelerates_runs_and_decelerates() {
         .unwrap();
     assert!((player.velocity().length() - 20.0).abs() < 0.0001);
     assert_eq!(player.state(), MovementState::Running);
+    let before_release = player.position();
     player
         .fixed_update(
             &mut world,
             controls(Vec2::ZERO, Vec2::ZERO, false),
-            Duration::from_secs(1),
+            Duration::from_millis(16),
         )
         .unwrap();
     near(player.velocity(), Vec2::ZERO);
+    near(player.position(), before_release);
+    near(player.interpolated_position(0.5).unwrap(), before_release);
     assert_eq!(player.state(), MovementState::Idle);
     assert_eq!(player.facing(), Direction::UpRight);
     assert!(player.interpolated_position(1.1).is_err());
@@ -129,7 +131,7 @@ fn continuous_movement_starts_turning_on_the_next_fixed_step() {
 }
 
 #[test]
-fn continuous_movement_preserves_short_taps_without_replaying_them() {
+fn released_taps_do_not_move_a_character() {
     let mut input = game_input();
     let mut world = ObjectWorld::new();
     let id = object(&mut world);
@@ -140,7 +142,6 @@ fn continuous_movement_preserves_short_taps_without_replaying_them() {
             walk_speed: 10.0,
             run_speed: 10.0,
             acceleration: 100.0,
-            deceleration: 100.0,
         },
     )
     .unwrap();
@@ -153,8 +154,9 @@ fn continuous_movement_preserves_short_taps_without_replaying_them() {
     input.begin_fixed(true);
     let movement = MovementInput::from_actions(&input, "game").unwrap();
     assert_eq!(movement.direction(), Vec2::ZERO);
+    assert_eq!(movement.pressed(), Vec2::X);
     player.fixed_update(&mut world, movement, step).unwrap();
-    near(player.position(), Vec2::X);
+    near(player.position(), Vec2::ZERO);
     input.end_fixed();
     input.begin_fixed(false);
     player
@@ -164,7 +166,7 @@ fn continuous_movement_preserves_short_taps_without_replaying_them() {
             step,
         )
         .unwrap();
-    near(player.position(), Vec2::X);
+    near(player.position(), Vec2::ZERO);
     input.end_fixed();
 
     input.key_event(KeyCode::KeyW, true, false);
@@ -178,8 +180,38 @@ fn continuous_movement_preserves_short_taps_without_replaying_them() {
             step,
         )
         .unwrap();
-    near(player.position(), Vec2::X + Vec2::ONE / 2.0_f32.sqrt());
+    near(player.position(), Vec2::Y);
     input.end_fixed();
+}
+
+#[test]
+fn released_or_reversed_axis_stops_without_drifting() {
+    let mut world = ObjectWorld::new();
+    let id = object(&mut world);
+    let mut player = Character::new(&world, id, MovementConfig::default()).unwrap();
+    let step = Duration::from_millis(16);
+    for _ in 0..10 {
+        player
+            .fixed_update(&mut world, controls(Vec2::ONE, Vec2::ZERO, false), step)
+            .unwrap();
+    }
+    let before = player.position();
+    player
+        .fixed_update(&mut world, controls(Vec2::Y, Vec2::ZERO, false), step)
+        .unwrap();
+    assert_eq!(player.position().x, before.x);
+    assert!(player.position().y > before.y);
+    assert_eq!(player.velocity().x, 0.0);
+
+    player
+        .fixed_update(&mut world, controls(Vec2::X, Vec2::ZERO, false), step)
+        .unwrap();
+    let before = player.position();
+    player
+        .fixed_update(&mut world, controls(-Vec2::X, Vec2::ZERO, false), step)
+        .unwrap();
+    assert!(player.position().x < before.x);
+    assert_eq!(player.position().y, before.y);
 }
 
 #[test]

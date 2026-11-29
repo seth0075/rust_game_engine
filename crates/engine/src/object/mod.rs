@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use crate::{DrawOptions, Mat4, RenderScene, Sprite, SpriteDrawCommand, SpriteError, Vec2};
+use crate::{
+    Collider, DrawOptions, Mat4, RenderScene, Sprite, SpriteDrawCommand, SpriteError, Vec2,
+};
 
 /// A game object's identifier. IDs are unique within the world that created them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -51,6 +53,7 @@ impl Transform2d {
 pub struct GameObject {
     transform: Transform2d,
     sprite: Option<Sprite>,
+    collider: Option<Collider>,
     visible: bool,
     layer: i32,
     parent: Option<ObjectId>,
@@ -62,6 +65,7 @@ impl Default for GameObject {
         Self {
             transform: Transform2d::default(),
             sprite: None,
+            collider: None,
             visible: true,
             layer: 0,
             parent: None,
@@ -99,6 +103,22 @@ impl GameObject {
             sprite.validate()?;
         }
         self.sprite = sprite;
+        Ok(())
+    }
+
+    /// Returns the attached collider, if any.
+    pub fn collider(&self) -> Option<Collider> {
+        self.collider
+    }
+
+    /// Attaches, replaces, or removes a collider after validating it.
+    pub fn set_collider(&mut self, collider: Option<Collider>) -> Result<(), ObjectError> {
+        if let Some(collider) = &collider {
+            collider
+                .validate()
+                .map_err(|_| ObjectError::InvalidCollider)?;
+        }
+        self.collider = collider;
         Ok(())
     }
 
@@ -148,6 +168,9 @@ pub enum ObjectError {
     /// The world's identifier counter is exhausted.
     #[error("object identifier space is exhausted")]
     IdExhausted,
+    /// A collider is nonfinite or has a nonpositive size.
+    #[error("object collider must be finite with positive size")]
+    InvalidCollider,
     /// A sprite or resulting draw command is invalid.
     #[error("object sprite error: {0}")]
     Sprite(#[from] SpriteError),
@@ -176,6 +199,11 @@ impl ObjectWorld {
         self.next_id = next;
         self.objects.insert(id, object);
         Ok(id)
+    }
+
+    /// Iterates over every object in ID order.
+    pub fn iter(&self) -> impl Iterator<Item = (ObjectId, &GameObject)> {
+        self.objects.iter().map(|(&id, object)| (id, object))
     }
 
     /// Looks up an object by ID.

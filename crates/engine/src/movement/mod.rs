@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use crate::{Input, InputError, ObjectError, ObjectId, ObjectWorld, Vec2};
+use crate::{
+    Collider, CollisionError, Input, InputError, ObjectError, ObjectId, ObjectWorld, Tilemap, Vec2,
+};
 
 /// One of the eight possible character-facing directions.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -59,14 +61,10 @@ pub struct MovementInput {
     direction: Vec2,
     pressed: Vec2,
     running: bool,
-    tapped: Vec2,
 }
 
 impl MovementInput {
     /// Creates input from held and newly pressed directions; values must be finite.
-    ///
-    /// A press on an axis with no held direction is treated as a one-step tap
-    /// by continuous movement. Cancel opposing held directions in both vectors.
     pub fn new(direction: Vec2, pressed: Vec2, running: bool) -> Result<Self, MovementError> {
         if !direction.is_finite()
             || !pressed.is_finite()
@@ -80,10 +78,6 @@ impl MovementInput {
             direction,
             pressed,
             running,
-            tapped: Vec2::new(
-                if direction.x == 0.0 { pressed.x } else { 0.0 },
-                if direction.y == 0.0 { pressed.y } else { 0.0 },
-            ),
         })
     }
 
@@ -109,10 +103,6 @@ impl MovementInput {
         let left = input.action(context, "left")?;
         let right = input.action(context, "right")?;
         let run = input.action(context, "run")?;
-        // A press and release can both arrive before the next fixed update.
-        let tapped = |action: crate::ActionState| {
-            f32::from(action.pressed && action.released && !action.held)
-        };
         Ok(Self {
             direction: Vec2::new(
                 f32::from(right.held) - f32::from(left.held),
@@ -123,7 +113,6 @@ impl MovementInput {
                 f32::from(up.pressed) - f32::from(down.pressed),
             ),
             running: run.held,
-            tapped: Vec2::new(tapped(right) - tapped(left), tapped(up) - tapped(down)),
         })
     }
 }
@@ -137,8 +126,6 @@ pub struct MovementConfig {
     pub run_speed: f32,
     /// Velocity change per second while moving.
     pub acceleration: f32,
-    /// Velocity change per second after releasing movement.
-    pub deceleration: f32,
 }
 
 impl Default for MovementConfig {
@@ -147,7 +134,6 @@ impl Default for MovementConfig {
             walk_speed: 60.0,
             run_speed: 100.0,
             acceleration: 600.0,
-            deceleration: 800.0,
         }
     }
 }
@@ -155,11 +141,7 @@ impl Default for MovementConfig {
 impl MovementConfig {
     fn validate(self) -> Result<(), MovementError> {
         validate_speeds(self.walk_speed, self.run_speed)?;
-        if !self.acceleration.is_finite()
-            || self.acceleration <= 0.0
-            || !self.deceleration.is_finite()
-            || self.deceleration <= 0.0
-        {
+        if !self.acceleration.is_finite() || self.acceleration <= 0.0 {
             return Err(MovementError::InvalidConfig);
         }
         Ok(())
@@ -177,7 +159,7 @@ fn validate_speeds(walk_speed: f32, run_speed: f32) -> Result<(), MovementError>
     Ok(())
 }
 
-/// Current movement state, including deceleration after input is released.
+/// Current movement state.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum MovementState {
     /// Velocity has reached zero.
@@ -209,6 +191,9 @@ pub enum MovementError {
     /// The object does not exist or is otherwise invalid.
     #[error("movement object error: {0}")]
     Object(#[from] ObjectError),
+    /// A tile collision query failed.
+    #[error("movement collision error: {0}")]
+    Collision(#[from] CollisionError),
     /// The object's transform no longer matches the movement controller.
     #[error("character position was changed outside the movement controller")]
     OutOfSync,
@@ -306,36 +291,52 @@ impl Character {
         input: MovementInput,
         delta: Duration,
     ) -> Result<(), MovementError> {
+        self.step(world, input, delta, None)
+    }
+
+    /// Like [`fixed_update`](Self::fixed_update), but the character's collider
+    /// is stopped by solid tiles and the map edge.
+    ///
+    /// Velocity along a blocked axis is cancelled, so the character slides
+    /// along walls instead of building up speed against them.
+    pub fn fixed_update_with_tiles(
+        &mut self,
+        world: &mut ObjectWorld,
+        input: MovementInput,
+        delta: Duration,
+        collider: &Collider,
+        tiles: &Tilemap,
+    ) -> Result<(), MovementError> {
+        self.step(world, input, delta, Some((collider, tiles)))
+    }
+
+    fn step(
+        &mut self,
+        world: &mut ObjectWorld,
+        input: MovementInput,
+        delta: Duration,
+        tiles: Option<(&Collider, &Tilemap)>,
+    ) -> Result<(), MovementError> {
         let position = root_object(world, self.object)?.transform().position;
         if position != self.position {
             return Err(MovementError::OutOfSync);
         }
-        let direction = Vec2::new(
-            if input.direction.x == 0.0 {
-                input.tapped.x
-            } else {
-                input.direction.x
-            },
-            if input.direction.y == 0.0 {
-                input.tapped.y
-            } else {
-                input.direction.y
-            },
-        )
-        .clamp_length_max(1.0);
+        let direction = input.direction.clamp_length_max(1.0);
         let speed = if input.running {
             self.config.run_speed
         } else {
             self.config.walk_speed
         };
         let target = direction * speed;
-        let rate = if direction == Vec2::ZERO {
-            self.config.deceleration
-        } else {
-            self.config.acceleration
-        };
-        let max_change = rate * delta.as_secs_f32();
-        let difference = target - self.velocity;
+        // A released or reversed axis must not carry velocity in its old direction.
+        let mut velocity = self.velocity;
+        for axis in 0..2 {
+            if direction[axis] == 0.0 || direction[axis].signum() != velocity[axis].signum() {
+                velocity[axis] = 0.0;
+            }
+        }
+        let max_change = self.config.acceleration * delta.as_secs_f32();
+        let difference = target - velocity;
         let length = difference.length();
         if !target.is_finite() || !max_change.is_finite() || !length.is_finite() {
             return Err(MovementError::Overflow);
@@ -343,10 +344,27 @@ impl Character {
         let velocity = if length <= max_change {
             target
         } else {
-            self.velocity + difference * (max_change / length)
+            velocity + difference * (max_change / length)
         };
-        let next = position + velocity * delta.as_secs_f32();
-        if !velocity.is_finite() || !next.is_finite() {
+        let step = velocity * delta.as_secs_f32();
+        if !velocity.is_finite() || !step.is_finite() {
+            return Err(MovementError::Overflow);
+        }
+        let (next, velocity) = match tiles {
+            None => (position + step, velocity),
+            Some((collider, tiles)) => {
+                let result = tiles.move_and_collide(&collider.aabb_at(position)?, step)?;
+                let mut velocity = velocity;
+                if result.blocked_x {
+                    velocity.x = 0.0;
+                }
+                if result.blocked_y {
+                    velocity.y = 0.0;
+                }
+                (position + result.moved, velocity)
+            }
+        };
+        if !next.is_finite() {
             return Err(MovementError::Overflow);
         }
         set_position(world, self.object, next)?;
@@ -358,7 +376,7 @@ impl Character {
         }
         if velocity == Vec2::ZERO {
             self.state = MovementState::Idle;
-        } else if direction != Vec2::ZERO {
+        } else {
             self.state = if input.running {
                 MovementState::Running
             } else {

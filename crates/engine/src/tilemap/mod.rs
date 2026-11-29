@@ -172,6 +172,19 @@ impl Tilemap {
             .visible)
     }
 
+    /// Returns whether any layer has a solid tile at `coord`.
+    /// Coordinates outside the map are not solid; collision queries treat the map edge as a wall.
+    pub fn is_solid(&self, coord: GridCoord) -> bool {
+        let Some(index) = self.grid.index_of(coord) else {
+            return false;
+        };
+        self.layers.iter().any(|layer| {
+            layer.cells[index]
+                .and_then(|id| self.tileset.get(id))
+                .is_some_and(|tile| tile.properties.collision == TileCollision::Solid)
+        })
+    }
+
     /// Gets a tile, or `None` for an empty cell.
     pub fn tile(&self, layer: usize, coord: GridCoord) -> Result<Option<TileId>, TilemapError> {
         let layer = self

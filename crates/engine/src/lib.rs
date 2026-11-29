@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 mod application;
 mod camera;
+mod collision;
 mod graphics;
 mod grid;
 mod input;
@@ -19,6 +20,10 @@ mod time;
 mod window;
 pub use application::{Application, ApplicationError, ApplicationResult};
 pub use camera::{Bounds2, Camera2d, CameraError, CameraRenderMode, Viewport};
+pub use collision::{
+    Aabb, Axis, AxisSweep, BodyKind, Collider, CollisionError, CollisionEvent, CollisionEventKind,
+    CollisionWorld, RayCell, RayHit, SpatialHash, TileMove, TileRayHit, grid_ray_cells,
+};
 pub use glam::{Mat4, Vec2};
 pub use graphics::{
     DrawOptions, GraphicsError, Rectangle, RenderScene, RenderSpace, RenderStats, SpriteDrawCommand,

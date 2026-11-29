@@ -703,25 +703,78 @@ fn update_player(
 
 Call this from `fixed_update_with_input`, with the five actions configured in
 the active `gameplay` context. `MovementConfig` specifies walking and running
-speeds in world units per second and acceleration and deceleration in world
-units per second squared. Diagonal input is normalized, velocity approaches the
-requested speed, and the last facing direction remains available when stopped.
-`state()` reports idle, walking, or running; during deceleration it retains
-the previous moving state until velocity reaches zero. A directional action
-pressed and released between fixed updates is applied for one fixed step,
-including on an otherwise unheld axis while another direction is held. When
-constructing `MovementInput` directly, a press on a zero-valued axis likewise
-represents a one-step tap; cancel both vectors for opposing held directions.
-The sandbox uses a faster acceleration than the library default.
+speeds in world units per second and acceleration in world units per second
+squared. Diagonal input is normalized and velocity approaches the requested
+speed. A released or reversed axis immediately drops its old velocity on the
+next fixed update; with no direction held, the character stops without
+coasting. `state()` reports idle, walking, or running, and facing is retained
+when stopped. Movement uses held input: a tap pressed and released entirely
+between fixed updates remains observable as a press but does not move the
+character. The sandbox uses a faster acceleration than the library default.
 
 `Character` offers `interpolated_position(alpha)` for smooth rendering
-between fixed updates. Use the render callback's interpolation factor and do
-not leave the interpolated position in the simulation object. Fixed-step
-sampling, interpolation, and pixel rasterization can still add a small visible
-delay, especially at low speeds. Externally changing a controlled object's
-position causes an `OutOfSync` error; recreate its controller to reposition it.
-Movement does not yet test solid map tiles or perform physics collision.
+between fixed updates, at the cost of a fixed step of visual latency. The
+sandbox instead renders the latest simulation position for responsiveness.
+Fixed-step sampling and pixel rasterization can still add a small visible
+delay. Externally changing a controlled object's position causes an
+`OutOfSync` error; recreate its controller to reposition it. To stop at walls,
+call `fixed_update_with_tiles` instead (see Collision).
 
+## Collision
+
+Collision uses axis-aligned boxes (`Aabb`) in world units. A box includes its
+minimum edges and excludes its maximum edges, so boxes that only touch do not
+overlap. `Aabb::intersects`, `contains_point`, and `draw_debug` (an outline)
+are the basic tools. A `Collider` is a box attached to a game object with
+`GameObject::set_collider`: `offset` is its center relative to the object's
+world position and `size` its width and height. Colliders ignore rotation and
+scale so they stay axis-aligned.
+
+**Tiles.** A tile is solid when a tile in any layer has
+`TileCollision::Solid`. `Tilemap` gains `is_solid`, `tiles_overlapping`,
+`solid_tiles_overlapping`, `tile_bounds`, `world_bounds`, `sweep_axis`,
+`move_and_collide`, and `raycast`. `move_and_collide` moves a box horizontally,
+then vertically, and stops it at the face of the first wall in its path. It
+examines every tile along the whole path, so fast movement cannot tunnel
+through thin walls, and a box moves freely along a wall it only touches (it
+slides). The map's edge is a wall. Only `Tilemap` is supported, not
+`ChunkedTilemap`.
+
+**Objects.** `CollisionWorld` tracks the colliders in an `ObjectWorld`. Call
+`update(&objects)` after objects move; it returns `CollisionEvent`s with kind
+`Enter` or `Exit` for pairs that started or stopped overlapping (including when
+an object is destroyed). Pairs interact only if at least one is
+`BodyKind::Dynamic` and each collider's `mask` includes the other's `layers`
+(bit masks; bit 0 is layer 0). A `trigger` collider reports events and is
+flagged on them (`CollisionEvent::trigger`); the engine does not push objects
+apart, so blocking against objects is up to game code. Hidden objects still
+collide.
+
+**Queries.** `CollisionWorld` answers `query_rect`, `query_radius`, and
+`raycast` (nearest hit with distance, point, and normal) as of the last
+`update`, filtered by a layer mask. They use a `SpatialHash` as a broad phase:
+a grid of buckets so only nearby objects are tested. `grid_ray_cells` lists the
+cells a ray crosses in order and is also used by `Tilemap::raycast`.
+
+```rust
+use rust_game_engine::{Collider, CollisionWorld, ObjectWorld, Vec2};
+
+fn check(world: &ObjectWorld, collisions: &mut CollisionWorld) {
+    for event in collisions.update(world).unwrap() {
+        println!("{:?} {:?} {:?}", event.kind, event.a, event.b);
+    }
+    let hit = collisions
+        .raycast(Vec2::ZERO, Vec2::X, 100.0, u32::MAX)
+        .unwrap();
+    println!("{hit:?}");
+}
+# let _ = Collider::new(Vec2::ZERO, Vec2::ONE);
+```
+
+In the sandbox, press K in camera mode (with the player enabled with B) to
+turn on collision: the player is stopped by solid tiles and the map edge, and
+colliders and solid tiles are outlined (red tiles; green dynamic, blue static,
+yellow trigger). Walking into the yellow zone logs enter and exit events.
 ## Game loop and time
 
 Each frame runs variable `update`, zero or more `fixed_update` callbacks, then

@@ -1,9 +1,10 @@
 use rust_game_engine::{
-    Application, ApplicationResult, Atlas, Camera2d, CameraRenderMode, Character, DrawOptions,
-    Engine, EngineConfig, GameObject, Grid, GridCoord, Input, InputContext, KeyCode, LoadedMap,
-    MovementConfig, MovementInput, ObjectId, ObjectWorld, Rectangle, RenderScene, RenderSpace,
-    Sprite, TextureFilter, TileDefinition, TileId, TileProperties, Tilemap, Tileset, Time,
-    Transform2d, Vec2,
+    Application, ApplicationResult, Atlas, BodyKind, Camera2d, CameraRenderMode, Character,
+    Collider, CollisionEventKind, CollisionWorld, DrawOptions, Engine, EngineConfig, GameObject,
+    Grid, GridCoord, Input, InputContext, KeyCode, LoadedMap, MovementConfig, MovementInput,
+    ObjectId, ObjectWorld, Rectangle, RenderScene, RenderSpace, Sprite, TextureFilter,
+    TileCollision, TileDefinition, TileId, TileProperties, Tilemap, Tileset, Time, Transform2d,
+    Vec2,
 };
 use std::error::Error;
 use std::io;
@@ -31,7 +32,9 @@ struct Sandbox {
     player: ObjectId,
     character: Character,
     player_enabled: bool,
-    render_alpha: f32,
+    player_collider: Collider,
+    collision_world: CollisionWorld,
+    collision_mode: bool,
 }
 
 impl Sandbox {
@@ -47,14 +50,21 @@ impl Sandbox {
         gem.flip_x = true;
         gem.opacity = 0.8;
         let mut tileset = Tileset::default();
-        for (id, name) in [(TileId(1), "flower"), (TileId(2), "gem")] {
+        for (id, name, collision) in [
+            (TileId(1), "flower", TileCollision::None),
+            (TileId(2), "gem", TileCollision::None),
+            (TileId(3), "gem", TileCollision::Solid),
+        ] {
             tileset.register(
                 id,
                 TileDefinition {
                     texture: atlas.texture().clone(),
                     region: atlas.region(name)?,
                     filter: TextureFilter::Nearest,
-                    properties: TileProperties::default(),
+                    properties: TileProperties {
+                        collision,
+                        ..TileProperties::default()
+                    },
                 },
             )?;
         }
@@ -71,6 +81,14 @@ impl Sandbox {
                     tilemap.set_tile(detail_layer, GridCoord::new(x, y), TileId(2))?;
                 }
             }
+        }
+        // A vertical wall and a short bar above the player's start for the collision demo.
+        let walls = tilemap.add_layer(2)?;
+        for y in -3..=0 {
+            tilemap.set_tile(walls, GridCoord::new(2, y), TileId(3))?;
+        }
+        for x in -4..=-2 {
+            tilemap.set_tile(walls, GridCoord::new(x, -1), TileId(3))?;
         }
         let mut objects = ObjectWorld::new();
         let mut parent = GameObject::new();
@@ -105,7 +123,22 @@ impl Sandbox {
         player_sprite.opacity = 1.0;
         player_object.set_sprite(Some(player_sprite))?;
         player_object.set_layer(4);
+        // The collider covers the character's feet, so its head can overlap walls.
+        let player_collider = Collider::new(Vec2::new(0.0, -4.0), Vec2::new(10.0, 6.0))?;
+        player_object.set_collider(Some(player_collider))?;
         let player = player_world.create(player_object)?;
+        let mut zone = GameObject::new();
+        zone.set_transform(Transform2d {
+            position: Vec2::new(-40.0, -30.0),
+            ..Transform2d::default()
+        })?;
+        zone.set_collider(Some(Collider {
+            body: BodyKind::Static,
+            layers: 0b10,
+            trigger: true,
+            ..Collider::new(Vec2::ZERO, Vec2::splat(20.0))?
+        }))?;
+        player_world.create(zone)?;
         let character = Character::new(
             &player_world,
             player,
@@ -136,7 +169,9 @@ impl Sandbox {
             player,
             character,
             player_enabled: false,
-            render_alpha: 1.0,
+            player_collider,
+            collision_world: CollisionWorld::new(16.0)?,
+            collision_mode: false,
         })
     }
 
@@ -144,6 +179,38 @@ impl Sandbox {
         self.character = Character::new(&self.player_world, self.player, self.character.config())?;
         self.player_enabled = enabled;
         log::info!("Player enabled: {enabled}");
+        Ok(())
+    }
+
+    // Rebuilds collider boxes and logs trigger and contact changes.
+    fn refresh_collisions(&mut self) -> ApplicationResult {
+        for event in self.collision_world.update(&self.player_world)? {
+            let verb = match event.kind {
+                CollisionEventKind::Enter => "entered",
+                CollisionEventKind::Exit => "left",
+            };
+            log::info!(
+                "Collision {verb}: {:?} and {:?} (trigger: {})",
+                event.a,
+                event.b,
+                event.trigger
+            );
+        }
+        Ok(())
+    }
+
+    fn update_camera_render_mode(
+        &mut self,
+        key_pressed: impl Fn(KeyCode) -> bool,
+    ) -> ApplicationResult {
+        if self.camera_mode && key_pressed(KeyCode::KeyP) {
+            let mode = match self.camera.render_mode() {
+                CameraRenderMode::PixelPerfect => CameraRenderMode::Smooth,
+                CameraRenderMode::Smooth => CameraRenderMode::PixelPerfect,
+            };
+            self.camera.set_render_mode(mode)?;
+            log::info!("Camera rendering mode: {mode:?}");
+        }
         Ok(())
     }
 
@@ -181,22 +248,22 @@ impl Sandbox {
             self.objects.draw(scene)?;
         }
         if self.camera_mode && self.player_enabled {
-            let position = self.character.interpolated_position(self.render_alpha)?;
-            // Temporarily display the interpolated position without changing simulation state.
-            let player = self
-                .player_world
-                .get_mut(self.player)
-                .expect("player exists");
-            let original = player.transform();
-            let mut display = original;
-            display.position = position;
-            player.set_transform(display)?;
-            let result = self.player_world.draw(scene);
-            self.player_world
-                .get_mut(self.player)
-                .expect("player exists")
-                .set_transform(original)?;
-            result?;
+            self.player_world.draw(scene)?;
+            if self.collision_mode {
+                let debug = DrawOptions {
+                    layer: 100,
+                    ..DrawOptions::default()
+                };
+                let bounds = self.tilemap.world_bounds()?;
+                for coord in self.tilemap.solid_tiles_overlapping(&bounds) {
+                    self.tilemap.tile_bounds(coord)?.draw_debug(
+                        scene,
+                        [1.0, 0.3, 0.3, 1.0],
+                        debug,
+                    )?;
+                }
+                self.collision_world.draw_debug(scene, debug)?;
+            }
         }
         if self.camera_mode {
             let hud = DrawOptions {
@@ -241,14 +308,7 @@ impl Application for Sandbox {
             self.camera_mode = !self.camera_mode;
             log::info!("Camera mode: {}", self.camera_mode);
         }
-        if self.camera_mode && input.key_pressed(KeyCode::KeyP) {
-            let mode = match self.camera.render_mode() {
-                CameraRenderMode::PixelPerfect => CameraRenderMode::Smooth,
-                CameraRenderMode::Smooth => CameraRenderMode::PixelPerfect,
-            };
-            self.camera.set_render_mode(mode)?;
-            log::info!("Camera rendering mode: {mode:?}");
-        }
+        self.update_camera_render_mode(|key| input.key_pressed(key))?;
         if self.camera_mode && input.key_pressed(KeyCode::KeyT) {
             self.tilemap_mode = !self.tilemap_mode;
             log::info!("Tilemap demo: {}", self.tilemap_mode);
@@ -266,6 +326,11 @@ impl Application for Sandbox {
         }
         if self.camera_mode && input.key_pressed(KeyCode::KeyB) {
             self.set_player_enabled(!self.player_enabled)?;
+        }
+        if self.camera_mode && input.key_pressed(KeyCode::KeyK) {
+            self.collision_mode = !self.collision_mode;
+            self.refresh_collisions()?;
+            log::info!("Collision demo: {}", self.collision_mode);
         }
         if self.camera_mode && input.key_pressed(KeyCode::KeyL) {
             let visible = !self.tilemap.layer_visible(self.detail_layer)?;
@@ -316,8 +381,19 @@ impl Application for Sandbox {
             return Ok(());
         }
         let movement = MovementInput::from_actions(input, PLAYER_CONTEXT)?;
-        self.character
-            .fixed_update(&mut self.player_world, movement, time.fixed_delta())?;
+        if self.collision_mode {
+            self.character.fixed_update_with_tiles(
+                &mut self.player_world,
+                movement,
+                time.fixed_delta(),
+                &self.player_collider,
+                &self.tilemap,
+            )?;
+            self.refresh_collisions()?;
+        } else {
+            self.character
+                .fixed_update(&mut self.player_world, movement, time.fixed_delta())?;
+        }
         Ok(())
     }
 
@@ -325,10 +401,9 @@ impl Application for Sandbox {
         &mut self,
         time: &mut Time,
         _input: &mut Input,
-        alpha: f64,
+        _alpha: f64,
         scene: &mut RenderScene,
     ) -> ApplicationResult {
-        self.render_alpha = alpha as f32;
         self.draw_scene(scene, time.elapsed())
     }
 
@@ -486,6 +561,36 @@ mod tests {
     }
 
     #[test]
+    fn camera_render_mode_toggles_only_with_p() {
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("assets");
+        let atlas = Atlas::load(assets.join("sprites.toml")).unwrap();
+        let mut sandbox = Sandbox::new(&atlas, &assets).unwrap();
+        sandbox
+            .update_camera_render_mode(|key| key == KeyCode::KeyG)
+            .unwrap();
+        assert_eq!(sandbox.camera.render_mode(), CameraRenderMode::PixelPerfect);
+
+        sandbox.camera_mode = true;
+        sandbox.set_player_enabled(true).unwrap();
+        sandbox
+            .update_camera_render_mode(|key| key == KeyCode::KeyG)
+            .unwrap();
+        assert_eq!(sandbox.camera.render_mode(), CameraRenderMode::PixelPerfect);
+        assert!(sandbox.player_enabled);
+        sandbox
+            .update_camera_render_mode(|key| key == KeyCode::KeyP)
+            .unwrap();
+        assert_eq!(sandbox.camera.render_mode(), CameraRenderMode::Smooth);
+        sandbox
+            .update_camera_render_mode(|key| key == KeyCode::KeyP)
+            .unwrap();
+        assert_eq!(sandbox.camera.render_mode(), CameraRenderMode::PixelPerfect);
+    }
+
+    #[test]
     fn tilemap_demo_and_detail_visibility_change_the_scene() {
         let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
@@ -581,10 +686,23 @@ mod tests {
             .transform()
             .position;
         assert!(before.x >= 0.49 && before.x <= 0.51);
-        sandbox.render_alpha = 0.5;
+        let mut moving_scene = RenderScene::default();
         sandbox
-            .draw_scene(&mut RenderScene::default(), Duration::ZERO)
+            .draw_scene(&mut moving_scene, Duration::ZERO)
             .unwrap();
+        sandbox
+            .character
+            .fixed_update(
+                &mut sandbox.player_world,
+                MovementInput::new(Vec2::ZERO, Vec2::ZERO, false).unwrap(),
+                Duration::from_secs_f32(1.0 / 60.0),
+            )
+            .unwrap();
+        let mut stopped_scene = RenderScene::default();
+        sandbox
+            .draw_scene(&mut stopped_scene, Duration::ZERO)
+            .unwrap();
+        assert_eq!(moving_scene, stopped_scene);
         assert_eq!(
             sandbox
                 .player_world
@@ -598,6 +716,47 @@ mod tests {
         sandbox.set_player_enabled(true).unwrap();
         assert_eq!(sandbox.character.position(), before);
         assert_eq!(sandbox.character.velocity(), Vec2::ZERO);
+    }
+
+    #[test]
+    fn collision_demo_stops_the_player_at_the_wall_and_reports_the_trigger() {
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("assets");
+        let atlas = Atlas::load(assets.join("sprites.toml")).unwrap();
+        let mut sandbox = Sandbox::new(&atlas, &assets).unwrap();
+        sandbox.collision_mode = true;
+        sandbox.set_player_enabled(true).unwrap();
+        let step = Duration::from_secs_f32(1.0 / 60.0);
+        let drive = |sandbox: &mut Sandbox, direction: Vec2, stop_on_contact: bool| {
+            let input = MovementInput::new(direction, direction, true).unwrap();
+            for _ in 0..240 {
+                sandbox
+                    .character
+                    .fixed_update_with_tiles(
+                        &mut sandbox.player_world,
+                        input,
+                        step,
+                        &sandbox.player_collider,
+                        &sandbox.tilemap,
+                    )
+                    .unwrap();
+                sandbox.refresh_collisions().unwrap();
+                if stop_on_contact && !sandbox.collision_world.touching(sandbox.player).is_empty() {
+                    return;
+                }
+            }
+        };
+        // The wall's left face is at x = 32 and the collider is 10 wide.
+        drive(&mut sandbox, Vec2::X, false);
+        assert!((sandbox.character.position().x - 27.0).abs() < 0.01);
+        assert!(sandbox.collision_world.touching(sandbox.player).is_empty());
+        drive(&mut sandbox, -Vec2::X, true);
+        assert!(
+            !sandbox.collision_world.touching(sandbox.player).is_empty(),
+            "walking left should enter the trigger zone"
+        );
     }
 
     #[test]
