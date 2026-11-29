@@ -160,6 +160,26 @@ impl RenderScene {
         Ok(())
     }
 
+    pub(crate) fn submit_object_sprites(
+        &mut self,
+        commands: Vec<(SpriteDrawCommand, Mat4, f32)>,
+    ) -> Result<(), SpriteError> {
+        let commands = commands
+            .into_iter()
+            .map(|(command, model, sort_y)| {
+                if !model.is_finite() || !sort_y.is_finite() {
+                    return Err(SpriteError::InvalidSprite);
+                }
+                let mut command = Command::new(command.sprite, command.options, false)?;
+                command.cached_model = Some(model);
+                command.sort_y_override = Some(sort_y);
+                Ok(command)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        self.commands.commands.extend(commands);
+        Ok(())
+    }
+
     /// Enables or disables Y sorting for a layer in both coordinate spaces.
     pub fn set_y_sort(&mut self, layer: i32, enabled: bool) {
         if enabled {
@@ -250,7 +270,7 @@ impl RenderScene {
         )
     }
 
-    /// Enables camera and virtual-resolution rendering for this frame.
+    /// Enables camera rendering at the camera's selected resolution for this frame.
     ///
     /// Without a camera, existing normalized-device-coordinate rendering is unchanged.
     pub fn set_camera(&mut self, camera: Camera2d) {
@@ -614,12 +634,12 @@ impl Graphics {
             && self
                 .pixel
                 .as_ref()
-                .is_none_or(|pixel| pixel.resolution != camera.resolution())
+                .is_none_or(|pixel| pixel.resolution != camera.render_resolution())
         {
             self.pixel = Some(PixelRenderer::new(
                 &self.device,
                 self.config.format,
-                camera.resolution(),
+                camera.render_resolution(),
             )?);
         }
         let view_projection = scene
@@ -740,6 +760,110 @@ fn surface_error_action(error: &wgpu::SurfaceError) -> SurfaceErrorAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn object_sprites_use_composed_matrices_and_world_y_sorting() {
+        use crate::{GameObject, ObjectWorld, Transform2d, Vec2};
+        let mut world = ObjectWorld::new();
+        let parent = world.create(GameObject::new()).unwrap();
+        let child = world.create(GameObject::new()).unwrap();
+        let other = world.create(GameObject::new()).unwrap();
+        world
+            .get_mut(parent)
+            .unwrap()
+            .set_transform(Transform2d {
+                position: Vec2::new(0.0, 5.0),
+                rotation: std::f32::consts::FRAC_PI_2,
+                scale: Vec2::new(2.0, 1.0),
+            })
+            .unwrap();
+        world
+            .get_mut(child)
+            .unwrap()
+            .set_transform(Transform2d {
+                position: Vec2::new(2.0, 0.0),
+                ..Transform2d::default()
+            })
+            .unwrap();
+        world.set_parent(child, Some(parent)).unwrap();
+        let mut sprite =
+            primitive_command(test_rectangle(0.0, 0.0), [1.0; 4], DrawOptions::default())
+                .unwrap()
+                .sprite;
+        sprite.position = [1.0, 0.0];
+        sprite.size = [1.0, 1.0];
+        sprite.origin = [0.0, 0.0];
+        world
+            .get_mut(child)
+            .unwrap()
+            .set_sprite(Some(sprite.clone()))
+            .unwrap();
+        world
+            .get_mut(other)
+            .unwrap()
+            .set_transform(Transform2d {
+                position: Vec2::new(0.0, 10.0),
+                ..Transform2d::default()
+            })
+            .unwrap();
+        world
+            .get_mut(other)
+            .unwrap()
+            .set_sprite(Some(sprite))
+            .unwrap();
+
+        let mut scene = RenderScene::default();
+        assert_eq!(world.draw(&mut scene).unwrap(), 2);
+        assert!((scene.commands.commands[0].sort_y() - 10.0).abs() < 0.0001);
+        assert!((scene.commands.commands[1].sort_y() - 9.0).abs() < 0.0001);
+        let model = scene.commands.commands[1].cached_model.unwrap();
+        let point = model.transform_point3(glam::Vec3::ZERO);
+        assert!(point.truncate().abs_diff_eq(Vec2::new(0.0, 11.0), 0.0001));
+
+        scene
+            .draw_filled_rectangle(test_rectangle(0.0, 9.5), [1.0; 4], DrawOptions::default())
+            .unwrap();
+        scene.set_y_sort(0, true);
+        let sorted = scene.commands.ordered();
+        assert!((sorted[0].sort_y() - 10.0).abs() < 0.0001);
+        assert!((sorted[1].sort_y() - 9.5).abs() < 0.0001);
+        assert!((sorted[2].sort_y() - 9.0).abs() < 0.0001);
+        let mut camera = Camera2d::new([2, 2]).unwrap();
+        camera.set_position(Vec2::new(0.0, 11.0)).unwrap();
+        assert!(commands::visible_with_model(model, &camera));
+    }
+
+    #[test]
+    fn object_layer_and_equal_depth_order_are_stable() {
+        use crate::{GameObject, ObjectWorld, Transform2d, Vec2};
+        let mut world = ObjectWorld::new();
+        for (marker, layer, y) in [(0.1, 2, 8.0), (0.2, 1, 3.0), (0.3, 1, 3.0), (0.4, 1, 7.0)] {
+            let mut object = GameObject::new();
+            object.set_layer(layer);
+            object
+                .set_transform(Transform2d {
+                    position: Vec2::new(0.0, y),
+                    ..Transform2d::default()
+                })
+                .unwrap();
+            let mut sprite =
+                primitive_command(test_rectangle(0.0, 0.0), [1.0; 4], DrawOptions::default())
+                    .unwrap()
+                    .sprite;
+            sprite.tint[0] = marker;
+            object.set_sprite(Some(sprite)).unwrap();
+            world.create(object).unwrap();
+        }
+        let mut scene = RenderScene::default();
+        world.draw(&mut scene).unwrap();
+        let order: Vec<_> = scene
+            .commands
+            .ordered()
+            .iter()
+            .map(|command| command.sprite.tint[0])
+            .collect();
+        assert_eq!(order, [0.4, 0.2, 0.3, 0.1]);
+    }
 
     fn test_rectangle(x: f32, y: f32) -> Rectangle {
         Rectangle {
@@ -902,6 +1026,22 @@ mod tests {
         let moved = triangle_transform(Some(&camera)).transform_point3(vertex);
         assert!((moved.x - (-1.9)).abs() < 0.00001);
         assert!((moved.y - (-1.2)).abs() < 0.00001);
+    }
+
+    #[test]
+    fn triangle_projection_keeps_world_view_and_uses_unsnapped_smooth_camera() {
+        let mut camera = Camera2d::new([320, 180]).unwrap();
+        let initial = triangle_transform(Some(&camera));
+        camera
+            .set_render_mode(crate::CameraRenderMode::Smooth)
+            .unwrap();
+        assert_eq!(triangle_transform(Some(&camera)), initial);
+        camera.set_position(crate::Vec2::new(0.25, 0.0)).unwrap();
+        let moved = triangle_transform(Some(&camera));
+        let vertex = glam::Vec3::new(TRIANGLE[0].position[0], TRIANGLE[0].position[1], 0.0);
+        let initial_x = initial.transform_point3(vertex).x;
+        let moved_x = moved.transform_point3(vertex).x;
+        assert!((initial_x - moved_x - 0.25 / 160.0).abs() < 0.00001);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use crate::{GraphicsError, Viewport};
 
-/// Renders the world to a virtual-sized texture, then presents it in a viewport.
+/// Renders the world to an offscreen texture, then presents it in a viewport.
 pub(super) struct PixelRenderer {
     pub(super) resolution: [u32; 2],
     pub(super) view: wgpu::TextureView,

@@ -146,6 +146,12 @@ screen-space bar stays in place while the camera moves. Close the window to
 stop the sandbox. Press T in camera mode to toggle the tilemap demo, and L to
 show or hide its gem layer. Press M in camera mode to load and toggle the
 bundled Tiled JSON example; its flower tiles appear to the right of the origin.
+Press O in camera mode to toggle two sprites orbiting with a rotating parent.
+Press P in camera mode to toggle higher-resolution rendering and compare the
+moving edges with the original pixel-perfect mode. Press B in camera mode to
+show the controllable gem, move it with WASD, and hold Shift to run. Press B
+again to hide it. The arrow keys still move the camera. While the gem is
+enabled, WASD no longer resizes the rectangle.
 
 ## Geometry and shaders
 
@@ -315,14 +321,36 @@ independent smoothing. `set_bounds(Some(Bounds2::new(min, max)?))` keeps the
 visible area inside the bounds where possible. If the view is larger than the
 bounds on an axis, it is centered on that axis. Invalid values return errors.
 
-The camera renders to an offscreen texture at its chosen virtual resolution.
+By default, the camera renders to an offscreen texture at its virtual resolution.
 The image is presented with nearest-neighbor sampling at the largest integer
 scale that fits, centered with black letterbox bars. When the physical window
 is smaller than the virtual resolution, it instead scales down fractionally
-to fit; that case cannot be pixel-perfect. The camera keeps its smooth
+to fit; that case cannot be pixel-perfect. The default camera keeps its smooth
 simulation position but snaps its rendered center to the virtual-pixel grid,
 then respects bounds. Rotated or subpixel-positioned objects and fractional
 zoom can still produce pixel-grid artifacts.
+
+For finer geometry and smoother camera movement, opt into `CameraRenderMode::Smooth`:
+
+```rust
+use rust_game_engine::{Camera2d, CameraRenderMode};
+
+let mut camera = Camera2d::new([320, 180])?;
+camera.set_render_mode(CameraRenderMode::Smooth)?;
+assert_eq!(camera.render_resolution(), [1280, 720]);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Smooth mode rasterizes the entire scene at four times the virtual width and
+height while keeping the same world view, zoom, HUD coordinates, viewport and
+letterboxing. It does not snap the camera center. Sprites still use their
+chosen texture filter, including nearest-neighbor pixel art. The presentation
+pass also remains nearest-neighbor; on a smaller viewport it must downsample,
+so the additional detail is most visible at 1280×720 or larger for this example.
+This is not antialiasing: diagonal edges may still show some steps, and the
+source sprites do not gain detail. Rendering 16 times as many pixels uses more
+GPU memory and work; an unsupported texture size returns an error. Switch back
+to `CameraRenderMode::PixelPerfect` to restore the previous behavior.
 
 `camera.viewport([width, height])` describes the viewport in physical window
 pixels, including its offset. `world_to_screen` and `screen_to_world` use
@@ -330,7 +358,8 @@ physical pixels with a top-left origin and downward y; `screen_to_world`
 returns `None` in letterbox bars. Use `camera.mouse_world_position(&input,
 [width, height])` with the current physical window size (available from
 `WindowHandle::state()`) to obtain the world position under the cursor. These
-conversions use the snapped camera position actually rendered. Zero-sized
+conversions use the camera position actually rendered, snapped only in
+pixel-perfect mode. Zero-sized
 windows return no coordinate.
 
 The optional GPU pixel test for scaling, letterboxing, and camera snapping is
@@ -387,7 +416,7 @@ grown buffers. Consecutive commands with the same texture and filter share an
 instanced draw call; texture/filter changes and the 4096-instance (or lower
 GPU buffer) limit split batches. Commands are never regrouped across
 intervening draws, which preserves transparency and layer ordering. Filled
-primitives use the same batched path. The camera's snapped visibility bounds conservatively cull
+primitives use the same batched path. The camera's rendered visibility bounds conservatively cull
 offscreen world sprites, including rotated sprites; screen commands are not
 camera-culled.
 
@@ -590,6 +619,108 @@ an eight-neighbor bit mask: east, northeast, north, northwest, west, southwest,
 south, southeast, from bit 0 to bit 7. Paint connected cells with
 `paint_autotile`; only cells in the same group connect. Animation and autotile
 rules are runtime APIs; the native JSON format does not define them.
+
+## Game objects and transforms
+
+`ObjectWorld` owns `GameObject`s and gives each a stable `ObjectId`. IDs are
+unique within their world, are not reused after destruction, and should not be
+used to look up objects in another world. An object starts visible with an
+identity local transform, no sprite, and rendering layer zero.
+
+```rust
+use rust_game_engine::{GameObject, ObjectId, ObjectWorld, Sprite, Transform2d, Vec2};
+
+fn make_objects(sprite: Sprite) -> Result<(ObjectWorld, ObjectId), Box<dyn std::error::Error>> {
+    let mut world = ObjectWorld::new();
+    let mut parent = GameObject::new();
+    parent.set_transform(Transform2d {
+        position: Vec2::new(40.0, 20.0),
+        rotation: 0.5,
+        ..Transform2d::default()
+    })?;
+    let parent_id = world.create(parent)?;
+
+    let mut child = GameObject::new();
+    child.set_transform(Transform2d {
+        position: Vec2::new(16.0, 0.0),
+        ..Transform2d::default()
+    })?;
+    child.set_sprite(Some(sprite))?;
+    child.set_layer(1);
+    let child_id = world.create(child)?;
+    world.set_parent(child_id, Some(parent_id))?;
+    Ok((world, parent_id))
+}
+```
+
+Look up objects with `get` or `get_mut`; each returns `None` for a missing ID.
+Use `set_transform`, `set_sprite`, `set_visible`, and `set_layer` to edit an
+object. `set_parent(child, None)` detaches it. Reparenting keeps the child's
+local transform, so its world position can change. Cycles are rejected.
+`destroy(id)` removes the object and all descendants and returns the number
+removed; previously held IDs no longer refer to those objects.
+
+Positions use X-right, Y-up world units; rotations are counterclockwise radians
+and scale components must be positive. Local matrices apply scale, rotation,
+then translation. World matrices compose all ancestors with the local matrix;
+`world_transform` returns the full matrix because nested nonuniform scales and
+rotations can produce shear. A sprite's own position, rotation, scale, size,
+and pivot are relative to its object. Hidden parents hide all descendants;
+`visible` returns the object's own flag and `world_visible` includes ancestors.
+Invalid transforms, cycles, and nonrepresentable composed matrices return errors.
+
+In the render callback, set the camera and call `world.draw(scene)?`. Objects
+draw on their individual layers, sorted by descending world Y of the object
+origin within each layer; equal depths retain creation order. The sort covers
+objects submitted by that call. To interleave them by Y with tilemaps, ordinary
+sprites, or other object worlds, also call `scene.set_y_sort(layer, true)` for
+the relevant layers. This enables Y sorting for every world-space and
+screen-space command on those layers, as described in the renderer API.
+Imported map objects remain data; they are not automatically game objects.
+
+## Character movement
+
+`Character` controls an existing unparented object using fixed simulation
+updates. `MovementInput::from_actions` reads the `up`, `down`, `left`, `right`,
+and `run` actions from an active input context. Alternatively, construct input
+with `MovementInput::new` from held and newly pressed vectors whose components
+are between -1 and 1. X increases right and Y increases up.
+
+```rust
+use rust_game_engine::{ApplicationResult, Character, Input, MovementInput, ObjectWorld, Time};
+
+fn update_player(
+    player: &mut Character,
+    world: &mut ObjectWorld,
+    input: &Input,
+    time: &Time,
+) -> ApplicationResult {
+    let movement = MovementInput::from_actions(input, "gameplay")?;
+    player.fixed_update(world, movement, time.fixed_delta())?;
+    Ok(())
+}
+```
+
+Call this from `fixed_update_with_input`, with the five actions configured in
+the active `gameplay` context. `MovementConfig` specifies walking and running
+speeds in world units per second and acceleration and deceleration in world
+units per second squared. Diagonal input is normalized, velocity approaches the
+requested speed, and the last facing direction remains available when stopped.
+`state()` reports idle, walking, or running; during deceleration it retains
+the previous moving state until velocity reaches zero. A directional action
+pressed and released between fixed updates is applied for one fixed step,
+including on an otherwise unheld axis while another direction is held. When
+constructing `MovementInput` directly, a press on a zero-valued axis likewise
+represents a one-step tap; cancel both vectors for opposing held directions.
+The sandbox uses a faster acceleration than the library default.
+
+`Character` offers `interpolated_position(alpha)` for smooth rendering
+between fixed updates. Use the render callback's interpolation factor and do
+not leave the interpolated position in the simulation object. Fixed-step
+sampling, interpolation, and pixel rasterization can still add a small visible
+delay, especially at low speeds. Externally changing a controlled object's
+position causes an `OutOfSync` error; recreate its controller to reposition it.
+Movement does not yet test solid map tiles or perform physics collision.
 
 ## Game loop and time
 

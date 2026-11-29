@@ -11,12 +11,14 @@ mod graphics;
 mod grid;
 mod input;
 mod map;
+mod movement;
+mod object;
 mod sprite;
 mod tilemap;
 mod time;
 mod window;
 pub use application::{Application, ApplicationError, ApplicationResult};
-pub use camera::{Bounds2, Camera2d, CameraError, Viewport};
+pub use camera::{Bounds2, Camera2d, CameraError, CameraRenderMode, Viewport};
 pub use glam::{Mat4, Vec2};
 pub use graphics::{
     DrawOptions, GraphicsError, Rectangle, RenderScene, RenderSpace, RenderStats, SpriteDrawCommand,
@@ -30,6 +32,10 @@ pub use map::{
     LoadedMap, MapLayer, MapLayerKind, MapLoadError, MapObject, MapObjectShape, MapProperties,
     MapProperty,
 };
+pub use movement::{
+    Character, Direction, MovementConfig, MovementError, MovementInput, MovementState,
+};
+pub use object::{GameObject, ObjectError, ObjectId, ObjectWorld, Transform2d};
 pub use sprite::{Atlas, Sprite, SpriteError, Texture, TextureFilter, TextureRegion};
 pub use tilemap::{
     CHUNK_SIZE, ChunkCoord, ChunkMapError, ChunkTile, ChunkedTilemap, TileCollision,

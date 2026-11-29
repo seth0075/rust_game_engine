@@ -1,13 +1,17 @@
 use rust_game_engine::{
-    Application, ApplicationResult, Atlas, Camera2d, DrawOptions, Engine, EngineConfig, Grid,
-    GridCoord, Input, KeyCode, LoadedMap, Rectangle, RenderScene, RenderSpace, Sprite,
-    TextureFilter, TileDefinition, TileId, TileProperties, Tilemap, Tileset, Time, Vec2,
+    Application, ApplicationResult, Atlas, Camera2d, CameraRenderMode, Character, DrawOptions,
+    Engine, EngineConfig, GameObject, Grid, GridCoord, Input, InputContext, KeyCode, LoadedMap,
+    MovementConfig, MovementInput, ObjectId, ObjectWorld, Rectangle, RenderScene, RenderSpace,
+    Sprite, TextureFilter, TileDefinition, TileId, TileProperties, Tilemap, Tileset, Time,
+    Transform2d, Vec2,
 };
 use std::error::Error;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
+
+const PLAYER_CONTEXT: &str = "sandbox_player";
 
 struct Sandbox {
     rectangle: Rectangle,
@@ -20,6 +24,14 @@ struct Sandbox {
     example_map_path: PathBuf,
     loaded_map: Option<LoadedMap>,
     loaded_map_mode: bool,
+    objects: ObjectWorld,
+    object_root: ObjectId,
+    object_mode: bool,
+    player_world: ObjectWorld,
+    player: ObjectId,
+    character: Character,
+    player_enabled: bool,
+    render_alpha: f32,
 }
 
 impl Sandbox {
@@ -60,6 +72,48 @@ impl Sandbox {
                 }
             }
         }
+        let mut objects = ObjectWorld::new();
+        let mut parent = GameObject::new();
+        parent.set_transform(Transform2d {
+            position: Vec2::new(-70.0, 25.0),
+            ..Transform2d::default()
+        })?;
+        let object_root = objects.create(parent)?;
+        for (original, x) in [(&flower, -20.0), (&gem, 20.0)] {
+            let mut object = GameObject::new();
+            object.set_transform(Transform2d {
+                position: Vec2::new(x, 0.0),
+                ..Transform2d::default()
+            })?;
+            let mut sprite = original.clone();
+            sprite.position = [0.0, 0.0];
+            sprite.size = [20.0, 20.0];
+            object.set_sprite(Some(sprite))?;
+            object.set_layer(3);
+            let child = objects.create(object)?;
+            objects.set_parent(child, Some(object_root))?;
+        }
+        let mut player_world = ObjectWorld::new();
+        let mut player_object = GameObject::new();
+        player_object.set_transform(Transform2d {
+            position: Vec2::new(0.0, -30.0),
+            ..Transform2d::default()
+        })?;
+        let mut player_sprite = gem.clone();
+        player_sprite.position = [0.0, 0.0];
+        player_sprite.size = [14.0, 16.0];
+        player_sprite.opacity = 1.0;
+        player_object.set_sprite(Some(player_sprite))?;
+        player_object.set_layer(4);
+        let player = player_world.create(player_object)?;
+        let character = Character::new(
+            &player_world,
+            player,
+            MovementConfig {
+                acceleration: 1800.0,
+                ..MovementConfig::default()
+            },
+        )?;
         Ok(Self {
             rectangle: Rectangle {
                 position: [0.5, 0.0],
@@ -75,7 +129,22 @@ impl Sandbox {
             example_map_path: asset_root.join("example-map.json"),
             loaded_map: None,
             loaded_map_mode: false,
+            objects,
+            object_root,
+            object_mode: false,
+            player_world,
+            player,
+            character,
+            player_enabled: false,
+            render_alpha: 1.0,
         })
+    }
+
+    fn set_player_enabled(&mut self, enabled: bool) -> ApplicationResult {
+        self.character = Character::new(&self.player_world, self.player, self.character.config())?;
+        self.player_enabled = enabled;
+        log::info!("Player enabled: {enabled}");
+        Ok(())
     }
 
     fn draw_scene(&mut self, scene: &mut RenderScene, elapsed: Duration) -> ApplicationResult {
@@ -107,6 +176,27 @@ impl Sandbox {
             && let Some(map) = &mut self.loaded_map
         {
             map.tiles.draw_visible(scene, elapsed)?;
+        }
+        if self.camera_mode && self.object_mode {
+            self.objects.draw(scene)?;
+        }
+        if self.camera_mode && self.player_enabled {
+            let position = self.character.interpolated_position(self.render_alpha)?;
+            // Temporarily display the interpolated position without changing simulation state.
+            let player = self
+                .player_world
+                .get_mut(self.player)
+                .expect("player exists");
+            let original = player.transform();
+            let mut display = original;
+            display.position = position;
+            player.set_transform(display)?;
+            let result = self.player_world.draw(scene);
+            self.player_world
+                .get_mut(self.player)
+                .expect("player exists")
+                .set_transform(original)?;
+            result?;
         }
         if self.camera_mode {
             let hud = DrawOptions {
@@ -151,6 +241,14 @@ impl Application for Sandbox {
             self.camera_mode = !self.camera_mode;
             log::info!("Camera mode: {}", self.camera_mode);
         }
+        if self.camera_mode && input.key_pressed(KeyCode::KeyP) {
+            let mode = match self.camera.render_mode() {
+                CameraRenderMode::PixelPerfect => CameraRenderMode::Smooth,
+                CameraRenderMode::Smooth => CameraRenderMode::PixelPerfect,
+            };
+            self.camera.set_render_mode(mode)?;
+            log::info!("Camera rendering mode: {mode:?}");
+        }
         if self.camera_mode && input.key_pressed(KeyCode::KeyT) {
             self.tilemap_mode = !self.tilemap_mode;
             log::info!("Tilemap demo: {}", self.tilemap_mode);
@@ -161,6 +259,13 @@ impl Application for Sandbox {
             }
             self.loaded_map_mode = !self.loaded_map_mode;
             log::info!("Loaded map demo: {}", self.loaded_map_mode);
+        }
+        if self.camera_mode && input.key_pressed(KeyCode::KeyO) {
+            self.object_mode = !self.object_mode;
+            log::info!("Object hierarchy demo: {}", self.object_mode);
+        }
+        if self.camera_mode && input.key_pressed(KeyCode::KeyB) {
+            self.set_player_enabled(!self.player_enabled)?;
         }
         if self.camera_mode && input.key_pressed(KeyCode::KeyL) {
             let visible = !self.tilemap.layer_visible(self.detail_layer)?;
@@ -184,14 +289,35 @@ impl Application for Sandbox {
             self.rectangle.position[0] += movement.x * delta;
             self.rectangle.position[1] += movement.y * delta;
         }
-        self.rectangle.size[0] = (self.rectangle.size[0]
-            + direction(KeyCode::KeyD, KeyCode::KeyA) * delta)
-            .clamp(0.05, 2.0);
-        self.rectangle.size[1] = (self.rectangle.size[1]
-            + direction(KeyCode::KeyW, KeyCode::KeyS) * delta)
-            .clamp(0.05, 2.0);
+        if !self.camera_mode || !self.player_enabled {
+            self.rectangle.size[0] = (self.rectangle.size[0]
+                + direction(KeyCode::KeyD, KeyCode::KeyA) * delta)
+                .clamp(0.05, 2.0);
+            self.rectangle.size[1] = (self.rectangle.size[1]
+                + direction(KeyCode::KeyW, KeyCode::KeyS) * delta)
+                .clamp(0.05, 2.0);
+        }
         self.rectangle.rotation =
             (self.rectangle.rotation + delta).rem_euclid(std::f32::consts::TAU);
+        if self.camera_mode && self.object_mode {
+            let parent = self
+                .objects
+                .get_mut(self.object_root)
+                .expect("demo parent exists");
+            let mut transform = parent.transform();
+            transform.rotation = (transform.rotation + delta).rem_euclid(std::f32::consts::TAU);
+            parent.set_transform(transform)?;
+        }
+        Ok(())
+    }
+
+    fn fixed_update_with_input(&mut self, time: &Time, input: &mut Input) -> ApplicationResult {
+        if !self.camera_mode || !self.player_enabled {
+            return Ok(());
+        }
+        let movement = MovementInput::from_actions(input, PLAYER_CONTEXT)?;
+        self.character
+            .fixed_update(&mut self.player_world, movement, time.fixed_delta())?;
         Ok(())
     }
 
@@ -199,9 +325,10 @@ impl Application for Sandbox {
         &mut self,
         time: &mut Time,
         _input: &mut Input,
-        _alpha: f64,
+        alpha: f64,
         scene: &mut RenderScene,
     ) -> ApplicationResult {
+        self.render_alpha = alpha as f32;
         self.draw_scene(scene, time.elapsed())
     }
 
@@ -227,15 +354,44 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     // An Option is either Some(value) or None; match handles both cases.
     // The ? operator propagates a loading error instead of using defaults.
-    let config = match config_path {
+    let mut config = match config_path {
         Some(path) => EngineConfig::from_file(path)?,
         None => EngineConfig::default(),
     };
+    install_player_bindings(&mut config);
     log::info!("Engine configuration: {config:?}");
     let atlas = Atlas::load(config.asset_root.join("sprites.toml"))?;
     let sandbox = Sandbox::new(&atlas, &config.asset_root)?;
     Engine::new(config)?.run_application(sandbox)?;
     Ok(())
+}
+
+fn install_player_bindings(config: &mut EngineConfig) {
+    config
+        .input
+        .contexts
+        .entry(PLAYER_CONTEXT.into())
+        .or_insert_with(|| InputContext {
+            actions: [
+                ("up", vec![KeyCode::KeyW]),
+                ("down", vec![KeyCode::KeyS]),
+                ("left", vec![KeyCode::KeyA]),
+                ("right", vec![KeyCode::KeyD]),
+                ("run", vec![KeyCode::ShiftLeft, KeyCode::ShiftRight]),
+            ]
+            .into_iter()
+            .map(|(name, keys)| (name.into(), keys))
+            .collect(),
+            ..InputContext::default()
+        });
+    if !config
+        .input
+        .active_contexts
+        .iter()
+        .any(|context| context == PLAYER_CONTEXT)
+    {
+        config.input.active_contexts.push(PLAYER_CONTEXT.into());
+    }
 }
 
 fn main() -> ExitCode {
@@ -371,5 +527,107 @@ mod tests {
         let mut loaded = RenderScene::default();
         sandbox.draw_scene(&mut loaded, Duration::ZERO).unwrap();
         assert_ne!(original, loaded);
+    }
+
+    #[test]
+    fn object_demo_changes_the_scene_and_tracks_its_parent() {
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("assets");
+        let atlas = Atlas::load(assets.join("sprites.toml")).unwrap();
+        let mut sandbox = Sandbox::new(&atlas, &assets).unwrap();
+        sandbox.camera_mode = true;
+        let mut original = RenderScene::default();
+        sandbox.draw_scene(&mut original, Duration::ZERO).unwrap();
+        sandbox.object_mode = true;
+        let mut with_objects = RenderScene::default();
+        sandbox
+            .draw_scene(&mut with_objects, Duration::ZERO)
+            .unwrap();
+        assert_ne!(original, with_objects);
+        let parent = sandbox.objects.get_mut(sandbox.object_root).unwrap();
+        let mut transform = parent.transform();
+        transform.rotation = std::f32::consts::FRAC_PI_2;
+        parent.set_transform(transform).unwrap();
+        let mut rotated = RenderScene::default();
+        sandbox.draw_scene(&mut rotated, Duration::ZERO).unwrap();
+        assert_ne!(with_objects, rotated);
+    }
+
+    #[test]
+    fn player_moves_and_renders_without_changing_simulation_position() {
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("assets");
+        let atlas = Atlas::load(assets.join("sprites.toml")).unwrap();
+        let mut sandbox = Sandbox::new(&atlas, &assets).unwrap();
+        sandbox.camera_mode = true;
+        sandbox.set_player_enabled(true).unwrap();
+        let input = MovementInput::new(Vec2::X, Vec2::X, false).unwrap();
+        sandbox
+            .character
+            .fixed_update(
+                &mut sandbox.player_world,
+                input,
+                Duration::from_secs_f32(1.0 / 60.0),
+            )
+            .unwrap();
+        let before = sandbox
+            .player_world
+            .get(sandbox.player)
+            .unwrap()
+            .transform()
+            .position;
+        assert!(before.x >= 0.49 && before.x <= 0.51);
+        sandbox.render_alpha = 0.5;
+        sandbox
+            .draw_scene(&mut RenderScene::default(), Duration::ZERO)
+            .unwrap();
+        assert_eq!(
+            sandbox
+                .player_world
+                .get(sandbox.player)
+                .unwrap()
+                .transform()
+                .position,
+            before
+        );
+        sandbox.set_player_enabled(false).unwrap();
+        sandbox.set_player_enabled(true).unwrap();
+        assert_eq!(sandbox.character.position(), before);
+        assert_eq!(sandbox.character.velocity(), Vec2::ZERO);
+    }
+
+    #[test]
+    fn player_bindings_preserve_user_configuration() {
+        let mut config = EngineConfig::default();
+        install_player_bindings(&mut config);
+        assert_eq!(
+            config.input.contexts[PLAYER_CONTEXT].actions["up"],
+            vec![KeyCode::KeyW]
+        );
+        config
+            .input
+            .contexts
+            .get_mut(PLAYER_CONTEXT)
+            .unwrap()
+            .actions
+            .insert("up".into(), vec![KeyCode::ArrowUp]);
+        install_player_bindings(&mut config);
+        assert_eq!(
+            config.input.contexts[PLAYER_CONTEXT].actions["up"],
+            vec![KeyCode::ArrowUp]
+        );
+        assert_eq!(
+            config
+                .input
+                .active_contexts
+                .iter()
+                .filter(|name| *name == PLAYER_CONTEXT)
+                .count(),
+            1
+        );
     }
 }

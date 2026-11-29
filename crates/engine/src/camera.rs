@@ -8,12 +8,34 @@ pub enum CameraError {
     /// Resolution must be nonzero.
     #[error("virtual resolution must have nonzero dimensions")]
     InvalidResolution,
+    /// The selected render mode would exceed the integer resolution range.
+    #[error("render resolution exceeds u32 dimensions")]
+    RenderResolutionOverflow,
     /// Bounds must be finite and have positive dimensions.
     #[error("bounds must be finite with min strictly less than max")]
     InvalidBounds,
     /// A coordinate, zoom, or follow parameter is invalid.
     #[error("camera coordinates must be finite, zoom positive, and follow parameters nonnegative")]
     InvalidValue,
+}
+
+/// How the camera rasterizes and presents the world.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum CameraRenderMode {
+    /// Render at virtual resolution and snap the camera to its pixel grid.
+    #[default]
+    PixelPerfect,
+    /// Render at four times the virtual width and height without camera snapping.
+    Smooth,
+}
+
+impl CameraRenderMode {
+    fn scale(self) -> u32 {
+        match self {
+            Self::PixelPerfect => 1,
+            Self::Smooth => 4,
+        }
+    }
 }
 
 /// Axis-aligned world-space bounds.
@@ -119,6 +141,7 @@ impl Viewport {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Camera2d {
     resolution: [u32; 2],
+    render_mode: CameraRenderMode,
     position: Vec2,
     zoom: f32,
     bounds: Option<Bounds2>,
@@ -133,6 +156,7 @@ impl Camera2d {
 
         Ok(Self {
             resolution,
+            render_mode: CameraRenderMode::default(),
             position: Vec2::ZERO,
             zoom: 1.0,
             bounds: None,
@@ -142,6 +166,35 @@ impl Camera2d {
     /// Virtual render resolution in pixels.
     pub fn resolution(&self) -> [u32; 2] {
         self.resolution
+    }
+
+    /// Actual offscreen texture dimensions; the visible world size is unchanged.
+    pub fn render_resolution(&self) -> [u32; 2] {
+        self.resolution
+            .map(|dimension| dimension * self.render_mode.scale())
+    }
+
+    /// Returns the current camera rendering mode.
+    pub fn render_mode(&self) -> CameraRenderMode {
+        self.render_mode
+    }
+
+    /// Chooses pixel-perfect or higher-resolution smooth camera rendering.
+    pub fn set_render_mode(&mut self, mode: CameraRenderMode) -> Result<(), CameraError> {
+        if self
+            .resolution
+            .iter()
+            .any(|dimension| dimension.checked_mul(mode.scale()).is_none())
+        {
+            return Err(CameraError::RenderResolutionOverflow);
+        }
+        let mut candidate = self.clone();
+        candidate.render_mode = mode;
+        if !candidate.valid_position(candidate.position) {
+            return Err(CameraError::InvalidValue);
+        }
+        *self = candidate;
+        Ok(())
     }
 
     /// Unsnapped camera center in world units.
@@ -236,8 +289,11 @@ impl Camera2d {
         if !scaled.is_finite() {
             return false;
         }
-        let snapped = self.clamp_position(scaled.round() / self.zoom);
-        snapped.is_finite() && (snapped / self.half_size_for(self.zoom)).is_finite()
+        let rendered = match self.render_mode {
+            CameraRenderMode::PixelPerfect => self.clamp_position(scaled.round() / self.zoom),
+            CameraRenderMode::Smooth => position,
+        };
+        rendered.is_finite() && (rendered / self.half_size_for(self.zoom)).is_finite()
     }
 
     fn clamp_position(&self, position: Vec2) -> Vec2 {
@@ -258,11 +314,16 @@ impl Camera2d {
         )
     }
 
-    /// Center actually used for rendering, snapped to the virtual pixel grid.
+    /// Center used for rendering, snapped only in pixel-perfect mode.
     pub fn rendered_position(&self) -> Vec2 {
-        // Keep simulation movement smooth; only the view is quantized.
-        let snapped = (self.position * self.zoom).round() / self.zoom;
-        self.clamp_position(snapped)
+        match self.render_mode {
+            CameraRenderMode::PixelPerfect => {
+                // Keep simulation movement smooth; only the view is quantized.
+                let snapped = (self.position * self.zoom).round() / self.zoom;
+                self.clamp_position(snapped)
+            }
+            CameraRenderMode::Smooth => self.position,
+        }
     }
 
     /// World-to-clip-space orthographic transformation.
@@ -483,6 +544,50 @@ mod tests {
             camera.mouse_world_position(&input, [1000, 800]).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn smooth_mode_increases_render_resolution_without_changing_view_or_coordinate_mapping() {
+        let mut camera = Camera2d::new([320, 180]).unwrap();
+        camera.set_position(Vec2::new(0.25, -0.25)).unwrap();
+        assert_eq!(camera.render_mode(), CameraRenderMode::PixelPerfect);
+        assert_eq!(camera.render_resolution(), [320, 180]);
+        let viewport = camera.viewport([1280, 720]);
+        camera.set_render_mode(CameraRenderMode::Smooth).unwrap();
+        assert_eq!(camera.render_resolution(), [1280, 720]);
+        assert_eq!(camera.resolution(), [320, 180]);
+        assert_eq!(camera.viewport([1280, 720]), viewport);
+        near(camera.rendered_position(), Vec2::new(0.25, -0.25));
+        let center = camera
+            .screen_to_world(Vec2::new(640.0, 360.0), [1280, 720])
+            .unwrap()
+            .unwrap();
+        near(center, camera.position());
+        near(
+            camera
+                .world_to_screen(center, [1280, 720])
+                .unwrap()
+                .unwrap(),
+            Vec2::new(640.0, 360.0),
+        );
+        let (min, max) = camera.visibility_bounds();
+        near((min + max) / 2.0, camera.position());
+        camera
+            .set_render_mode(CameraRenderMode::PixelPerfect)
+            .unwrap();
+        near(camera.rendered_position(), Vec2::ZERO);
+        assert_eq!(camera.render_resolution(), [320, 180]);
+    }
+
+    #[test]
+    fn smooth_mode_rejects_resolution_overflow_without_changing_camera() {
+        let mut camera = Camera2d::new([u32::MAX, 1]).unwrap();
+        let original = camera.clone();
+        assert!(matches!(
+            camera.set_render_mode(CameraRenderMode::Smooth),
+            Err(CameraError::RenderResolutionOverflow)
+        ));
+        assert_eq!(camera, original);
     }
 
     #[test]
