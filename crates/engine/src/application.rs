@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::time::{Duration, Instant};
 
-use crate::{EngineError, EngineResult, FIXED_DELTA, MAX_FIXED_UPDATES, Time, TimeError};
+use crate::{EngineError, EngineResult, FIXED_DELTA, Input, MAX_FIXED_UPDATES, Time, TimeError};
 
 /// An error returned by application code.
 pub type ApplicationError = Box<dyn Error + Send + Sync + 'static>;
@@ -32,9 +32,19 @@ pub trait Application {
         self.update(time.delta())
     }
 
+    /// Called for variable updates with the current frame's input snapshot.
+    fn update_with_input(&mut self, time: &mut Time, _input: &mut Input) -> ApplicationResult {
+        self.update_with_time(time)
+    }
+
     /// Called zero or more times per frame with a constant simulation step.
     fn fixed_update(&mut self, _time: &Time) -> ApplicationResult {
         Ok(())
+    }
+
+    /// Called for fixed updates with input transitions delivered once.
+    fn fixed_update_with_input(&mut self, time: &Time, _input: &mut Input) -> ApplicationResult {
+        self.fixed_update(time)
     }
 
     /// Called once per frame after simulation, with an interpolation factor.
@@ -44,6 +54,16 @@ pub trait Application {
     /// while simulation is paused, so this callback can resume it.
     fn render(&mut self, _time: &mut Time, _alpha: f64) -> ApplicationResult {
         Ok(())
+    }
+
+    /// Called for rendering with the current frame's input snapshot.
+    fn render_with_input(
+        &mut self,
+        time: &mut Time,
+        _input: &mut Input,
+        alpha: f64,
+    ) -> ApplicationResult {
+        self.render(time, alpha)
     }
 
     /// Called once after successful initialization, including after an error.
@@ -77,27 +97,27 @@ impl<A: Application> Lifecycle<A> {
         Ok(())
     }
 
-    pub(crate) fn update(&mut self, time: &mut Time) -> EngineResult<()> {
+    pub(crate) fn update(&mut self, time: &mut Time, input: &mut Input) -> EngineResult<()> {
         self.application
-            .update_with_time(time)
+            .update_with_input(time, input)
             .map_err(|source| EngineError::Application {
                 phase: "update",
                 source,
             })
     }
 
-    fn fixed_update(&mut self, time: &Time) -> EngineResult<()> {
+    fn fixed_update(&mut self, time: &Time, input: &mut Input) -> EngineResult<()> {
         self.application
-            .fixed_update(time)
+            .fixed_update_with_input(time, input)
             .map_err(|source| EngineError::Application {
                 phase: "fixed update",
                 source,
             })
     }
 
-    fn render(&mut self, time: &mut Time, alpha: f64) -> EngineResult<()> {
+    fn render(&mut self, time: &mut Time, input: &mut Input, alpha: f64) -> EngineResult<()> {
         self.application
-            .render(time, alpha)
+            .render_with_input(time, input, alpha)
             .map_err(|source| EngineError::Application {
                 phase: "render",
                 source,
@@ -127,13 +147,15 @@ impl<A: Application> Lifecycle<A> {
 pub(crate) struct FrameRunner {
     time: Time,
     accumulator: Duration,
+    pub(crate) input: Input,
 }
 
 impl FrameRunner {
-    pub(crate) fn new(start: Instant) -> Self {
+    pub(crate) fn new(start: Instant, input: Input) -> Self {
         Self {
             time: Time::new(start),
             accumulator: Duration::ZERO,
+            input,
         }
     }
 
@@ -150,13 +172,17 @@ impl FrameRunner {
             .ok_or(TimeError::DurationOverflow)?;
         // A pause change made by a callback applies at the next frame boundary.
         let run_simulation = !self.time.is_paused();
+        self.input.begin_frame(!run_simulation);
         if run_simulation {
-            lifecycle.update(&mut self.time)?;
+            lifecycle.update(&mut self.time, &mut self.input)?;
         }
 
         let mut steps = 0;
         while self.accumulator >= FIXED_DELTA && steps < MAX_FIXED_UPDATES {
-            lifecycle.fixed_update(&self.time)?;
+            self.input.begin_fixed(steps == 0);
+            let result = lifecycle.fixed_update(&self.time, &mut self.input);
+            self.input.end_fixed();
+            result?;
             self.time.advance_fixed()?;
             self.accumulator -= FIXED_DELTA;
             steps += 1;
@@ -169,7 +195,7 @@ impl FrameRunner {
             self.accumulator = remainder;
         }
         let alpha = self.accumulator.as_secs_f64() / FIXED_DELTA.as_secs_f64();
-        lifecycle.render(&mut self.time, alpha)
+        lifecycle.render(&mut self.time, &mut self.input, alpha)
     }
 }
 
@@ -271,7 +297,9 @@ mod tests {
         let mut time = Time::new(Instant::now());
         time.begin_frame(Instant::now(), Duration::from_millis(16))
             .unwrap();
-        lifecycle.update(&mut time).unwrap();
+        lifecycle
+            .update(&mut time, &mut Input::new(Default::default()).unwrap())
+            .unwrap();
         lifecycle.shutdown().unwrap();
         lifecycle.shutdown().unwrap();
         assert_eq!(*calls.lock().unwrap(), ["initialize", "update", "shutdown"]);
@@ -304,7 +332,7 @@ mod tests {
         let mut time = Time::new(Instant::now());
         time.begin_frame(Instant::now(), Duration::from_millis(16))
             .unwrap();
-        let update = lifecycle.update(&mut time);
+        let update = lifecycle.update(&mut time, &mut Input::new(Default::default()).unwrap());
         let error = combine_results(update, lifecycle.shutdown()).unwrap_err();
         let message = error.to_string();
         assert!(message.contains("update failed"));
@@ -359,7 +387,7 @@ mod tests {
         let mut lifecycle = Lifecycle::new(RecordingApp(Arc::clone(&calls)));
         lifecycle.initialize().unwrap();
         let start = Instant::now();
-        let mut frames = FrameRunner::new(start);
+        let mut frames = FrameRunner::new(start, Input::new(Default::default()).unwrap());
         let delta = FIXED_DELTA * 2 + FIXED_DELTA / 2;
         frames.frame(&mut lifecycle, start + delta, delta).unwrap();
         let events = calls.lock().unwrap();
@@ -442,7 +470,7 @@ mod tests {
         });
         lifecycle.initialize().unwrap();
         let start = Instant::now();
-        let mut frames = FrameRunner::new(start);
+        let mut frames = FrameRunner::new(start, Input::new(Default::default()).unwrap());
         for step in 1..=3 {
             frames
                 .frame(&mut lifecycle, start + FIXED_DELTA * step, FIXED_DELTA)
@@ -451,6 +479,133 @@ mod tests {
         assert_eq!(*calls.lock().unwrap(), [FIXED_DELTA, FIXED_DELTA * 2]);
         assert_eq!(*fixed.lock().unwrap(), 3);
         assert_eq!(*renders.lock().unwrap(), 3);
+    }
+
+    #[test]
+    fn input_snapshots_follow_frame_and_fixed_update_boundaries() {
+        use crate::KeyCode;
+
+        #[derive(Debug, PartialEq)]
+        struct Call(&'static str, bool, bool);
+        struct InputApp(Arc<Mutex<Vec<Call>>>);
+        impl Application for InputApp {
+            fn update_with_input(&mut self, _: &mut Time, input: &mut Input) -> ApplicationResult {
+                self.0.lock().unwrap().push(Call(
+                    "update",
+                    input.key_pressed(KeyCode::Space),
+                    input.key_released(KeyCode::Space),
+                ));
+                Ok(())
+            }
+            fn fixed_update_with_input(
+                &mut self,
+                _: &Time,
+                input: &mut Input,
+            ) -> ApplicationResult {
+                self.0.lock().unwrap().push(Call(
+                    "fixed",
+                    input.key_pressed(KeyCode::Space),
+                    input.key_released(KeyCode::Space),
+                ));
+                Ok(())
+            }
+            fn render_with_input(
+                &mut self,
+                _: &mut Time,
+                input: &mut Input,
+                _: f64,
+            ) -> ApplicationResult {
+                self.0.lock().unwrap().push(Call(
+                    "render",
+                    input.key_pressed(KeyCode::Space),
+                    input.key_released(KeyCode::Space),
+                ));
+                Ok(())
+            }
+        }
+
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mut lifecycle = Lifecycle::new(InputApp(Arc::clone(&calls)));
+        lifecycle.initialize().unwrap();
+        let start = Instant::now();
+        let mut frames = FrameRunner::new(start, Input::new(Default::default()).unwrap());
+        frames.input.set_focused(true);
+        frames.input.key_event(KeyCode::Space, true, false);
+        frames
+            .frame(&mut lifecycle, start + FIXED_DELTA / 2, FIXED_DELTA / 2)
+            .unwrap();
+        frames.input.key_event(KeyCode::Space, false, false);
+        frames
+            .frame(
+                &mut lifecycle,
+                start + FIXED_DELTA * 2 + FIXED_DELTA / 2,
+                FIXED_DELTA * 2,
+            )
+            .unwrap();
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [
+                Call("update", true, false),
+                Call("render", true, false),
+                Call("update", false, true),
+                Call("fixed", true, true),
+                Call("fixed", false, false),
+                Call("render", false, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn paused_frames_discard_fixed_input_but_render_can_see_it() {
+        use crate::KeyCode;
+
+        struct PauseApp(Arc<Mutex<Vec<(&'static str, bool)>>>);
+        impl Application for PauseApp {
+            fn fixed_update_with_input(
+                &mut self,
+                _: &Time,
+                input: &mut Input,
+            ) -> ApplicationResult {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(("fixed", input.key_pressed(KeyCode::Space)));
+                Ok(())
+            }
+            fn render_with_input(
+                &mut self,
+                time: &mut Time,
+                input: &mut Input,
+                _: f64,
+            ) -> ApplicationResult {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(("render", input.key_pressed(KeyCode::Space)));
+                time.set_paused(false);
+                Ok(())
+            }
+        }
+
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mut lifecycle = Lifecycle::new(PauseApp(Arc::clone(&calls)));
+        lifecycle.initialize().unwrap();
+        let start = Instant::now();
+        let mut frames = FrameRunner::new(start, Input::new(Default::default()).unwrap());
+        frames.time.set_paused(true);
+        frames.input.set_focused(true);
+        frames.input.key_event(KeyCode::Space, true, false);
+        frames
+            .frame(&mut lifecycle, start + FIXED_DELTA, FIXED_DELTA)
+            .unwrap();
+        frames
+            .frame(&mut lifecycle, start + FIXED_DELTA * 2, FIXED_DELTA)
+            .unwrap();
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [("render", true), ("fixed", false), ("render", false)]
+        );
+        assert!(frames.input.key_held(KeyCode::Space));
     }
 
     #[test]
@@ -483,7 +638,7 @@ mod tests {
         });
         lifecycle.initialize().unwrap();
         let start = Instant::now();
-        let mut frames = FrameRunner::new(start);
+        let mut frames = FrameRunner::new(start, Input::new(Default::default()).unwrap());
         let delta = FIXED_DELTA * 2 + FIXED_DELTA / 2;
         frames.frame(&mut lifecycle, start + delta, delta).unwrap();
         assert!((rendered.lock().unwrap()[0] - 15.0).abs() < 0.000_01);

@@ -18,6 +18,10 @@ includes Cargo, rustfmt, and Clippy by default. In VS Code, install the
 recommended rust-analyzer extension. Restart VS Code and terminals after
 installing Rust so they pick up the updated PATH.
 
+On Linux, controller support also requires `pkg-config` and the libudev
+development headers (for example, `pkg-config` and `libudev-dev` on Debian
+or Ubuntu), in addition to the system dependencies required by winit.
+
 From the project directory:
 
 ```powershell
@@ -157,12 +161,102 @@ and `trigger()` succeeds only when it is ready. As no frames run while the
 window is minimized, real-time timers observe that elapsed time on the first
 frame after restoration.
 
+## Input
+
+Bindings are optional. Define named contexts and their initial priority stack
+in the engine TOML file. Key names represent physical positions, not typed
+characters; for example, `KeyW` refers to that physical key regardless of
+keyboard layout.
+
+```toml
+[input]
+active_contexts = ["gameplay", "menu"]
+
+[input.contexts.gameplay.actions]
+jump = ["Space", "KeyW"]
+
+[input.contexts.gameplay.axes.horizontal]
+negative = ["KeyA", "ArrowLeft"]
+positive = ["KeyD", "ArrowRight"]
+
+[input.contexts.menu.actions]
+confirm = ["Space"]
+```
+
+The last active context has highest priority. An action is held while any of
+its keys is held; its pressed and released edges describe changes to that
+aggregate state. A digital axis returns -1, 0, or 1, with opposite directions
+canceling. `set_context`, `push_context`, and `pop_context` allow bindings
+and active contexts to change at runtime. Pushing an unknown or already active
+context returns an error; replacing bindings does not synthesize new edges.
+
+Override the input-aware callbacks when input is needed. Their default
+implementations call the existing callbacks, so existing applications continue
+to work.
+
+```rust
+use rust_game_engine::{Application, ApplicationResult, Input, KeyCode, Time};
+
+struct Game;
+
+impl Application for Game {
+    fn update_with_input(&mut self, _time: &mut Time, input: &mut Input) -> ApplicationResult {
+        // Higher-priority contexts get the first opportunity to consume input.
+        if input.consume_action("menu", "confirm")?.pressed {
+            // Handle menu confirmation.
+        }
+        let _move_x = input.axis("gameplay", "horizontal")?;
+        let _space_held = input.key_held(KeyCode::Space);
+        Ok(())
+    }
+
+    fn fixed_update_with_input(&mut self, _time: &Time, input: &mut Input) -> ApplicationResult {
+        // Consumption is separate in each fixed update.
+        input.consume_action("menu", "confirm")?;
+        if input.action("gameplay", "jump")?.pressed {
+            // Apply a jump in the fixed simulation.
+        }
+        Ok(())
+    }
+}
+```
+
+The example assumes both contexts from the TOML are active. Consumption is
+explicit: process contexts highest-first and use `consume_action`,
+`consume_axis`, or `consume_button` to hide their bound buttons from lower
+contexts. Raw `key_*`, `mouse_*`, and `gamepad_*` queries bypass consumption.
+Action edges are computed from all bound keys before consumption, then hidden
+if the key responsible for the edge was consumed. Consumption in variable
+update is shared with render; fixed updates have separate consumption state.
+
+Variable update and `render_with_input` see the same frame transitions.
+Fixed transitions accumulate across frames without a fixed update and are
+delivered only to the first fixed update; held state remains available in
+subsequent updates. Fixed transitions received while simulation is paused or
+the window is minimized are discarded, while render can still read frame input
+when simulation is paused. Losing focus resets held state and reports releases.
+Key repeats are available separately from presses.
+
+Mouse positions and movement are available in physical and logical pixels;
+scroll events retain their line or pixel units. Logical movement and pixel
+scroll use the DPI scale at event time. The cursor position becomes unknown
+when it leaves the window or the DPI changes until the next movement event.
+Use `WindowHandle::set_cursor_visible(false)` to request a hidden cursor.
+
+`gilrs` supplies controller IDs, button transitions, and axis values via the
+`gamepad_*` methods. Controller input is ignored while the window is unfocused
+and held state is synchronized on focus regain. Controller buttons may be
+routed using `InputButton::Gamepad`; named action and axis bindings currently
+support keyboard keys only. Controller initialization errors are returned by
+`Engine::new`.
+
 The engine uses the `log` facade without installing a global logger; the
 application chooses and initializes one. The sandbox uses `env_logger`, with
 `info` as the default level. Set `RUST_LOG` to control the level, for example
 `$env:RUST_LOG = "debug"` in PowerShell.
 
 Fallible engine operations return `EngineResult<T>` with an `EngineError`;
-errors retain their underlying source and relevant path. Propagate errors to the
-application boundary rather than silently falling back or logging them multiple
-times. The sandbox reports errors to standard error and exits unsuccessfully.
+errors retain underlying sources where available and relevant paths. Propagate
+errors to the application boundary rather than silently falling back or logging
+them multiple times. The sandbox reports errors to standard error and exits
+unsuccessfully.

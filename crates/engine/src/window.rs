@@ -3,12 +3,13 @@ use std::time::Instant;
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
-use winit::event::WindowEvent;
+use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::PhysicalKey;
 use winit::window::{Fullscreen, Window, WindowId};
 
 use crate::application::{FrameRunner, Lifecycle, UpdateTimer, combine_results};
-use crate::{Application, EngineConfig, EngineError, EngineResult, WindowMode};
+use crate::{Application, EngineConfig, EngineError, EngineResult, Input, WindowMode};
 
 /// A snapshot of the window's current state.
 #[derive(Debug, Clone, PartialEq)]
@@ -56,6 +57,7 @@ impl WindowState {
 
 enum WindowCommand {
     SetMode(WindowMode),
+    SetCursorVisible(bool),
 }
 
 /// A shareable handle for requesting window changes and reading state.
@@ -76,6 +78,13 @@ impl WindowHandle {
             .map_err(|_| EngineError::EventLoopClosed)
     }
 
+    /// Queues a cursor visibility change on the event-loop thread.
+    pub fn set_cursor_visible(&self, visible: bool) -> EngineResult<()> {
+        self.proxy
+            .send_event(WindowCommand::SetCursorVisible(visible))
+            .map_err(|_| EngineError::EventLoopClosed)
+    }
+
     /// Returns the latest snapshot, or `None` before creation or after exit.
     pub fn state(&self) -> EngineResult<Option<WindowState>> {
         let state = self
@@ -91,16 +100,22 @@ pub struct Engine {
     event_loop: EventLoop<WindowCommand>,
     config: EngineConfig,
     state: Arc<Mutex<Option<WindowState>>>,
+    input: Input,
+    gamepads: gilrs::Gilrs,
 }
 
 impl Engine {
     /// Creates an engine and prepares its event loop.
     pub fn new(config: EngineConfig) -> EngineResult<Self> {
+        let input = Input::new(config.input.clone())?;
+        let gamepads = gilrs::Gilrs::new().map_err(crate::GamepadError::from)?;
         let event_loop = EventLoop::<WindowCommand>::with_user_event().build()?;
         Ok(Self {
             event_loop,
             config,
             state: Arc::new(Mutex::new(None)),
+            input,
+            gamepads,
         })
     }
 
@@ -126,7 +141,10 @@ impl Engine {
             error: None,
             lifecycle: Lifecycle::new(application),
             timer: None,
-            frames: FrameRunner::new(Instant::now()),
+            frames: FrameRunner::new(Instant::now(), self.input),
+            gamepads: self.gamepads,
+            cursor_visible: true,
+            was_minimized: false,
         };
         let loop_result = self.event_loop.run_app(&mut platform).map_err(Into::into);
         let callback_result = match platform.error.take() {
@@ -164,6 +182,9 @@ struct PlatformApplication<A> {
     lifecycle: Lifecycle<A>,
     timer: Option<UpdateTimer>,
     frames: FrameRunner,
+    gamepads: gilrs::Gilrs,
+    cursor_visible: bool,
+    was_minimized: bool,
 }
 
 impl<A> PlatformApplication<A> {
@@ -180,6 +201,83 @@ impl<A> PlatformApplication<A> {
         // Callbacks cannot return errors, so save the error and exit the loop.
         self.error = Some(error);
         event_loop.exit();
+    }
+
+    fn poll_gamepads(&mut self) {
+        use gilrs::{Axis, Button, EventType};
+        while let Some(event) = self.gamepads.next_event() {
+            let id = usize::from(event.id);
+            match event.event {
+                EventType::Connected => self.frames.input.gamepad_connected(id),
+                EventType::Disconnected => self.frames.input.gamepad_disconnected(id),
+                EventType::ButtonPressed(button, _) => self
+                    .frames
+                    .input
+                    .gamepad_button_event(id, button, true, false),
+                EventType::ButtonReleased(button, _) => self
+                    .frames
+                    .input
+                    .gamepad_button_event(id, button, false, false),
+                EventType::ButtonRepeated(button, _) => self
+                    .frames
+                    .input
+                    .gamepad_button_event(id, button, true, true),
+                EventType::AxisChanged(axis, value, _) => {
+                    self.frames.input.gamepad_axis_event(id, axis, value)
+                }
+                _ => {}
+            }
+        }
+        // Synchronize held state after focus changes, even when a controller
+        // did not send a new event while the window was unfocused.
+        const BUTTONS: [Button; 19] = [
+            Button::South,
+            Button::East,
+            Button::North,
+            Button::West,
+            Button::C,
+            Button::Z,
+            Button::LeftTrigger,
+            Button::LeftTrigger2,
+            Button::RightTrigger,
+            Button::RightTrigger2,
+            Button::Select,
+            Button::Start,
+            Button::Mode,
+            Button::LeftThumb,
+            Button::RightThumb,
+            Button::DPadUp,
+            Button::DPadDown,
+            Button::DPadLeft,
+            Button::DPadRight,
+        ];
+        const AXES: [Axis; 8] = [
+            Axis::LeftStickX,
+            Axis::LeftStickY,
+            Axis::LeftZ,
+            Axis::RightStickX,
+            Axis::RightStickY,
+            Axis::RightZ,
+            Axis::DPadX,
+            Axis::DPadY,
+        ];
+        for (id, gamepad) in self.gamepads.gamepads() {
+            let id = usize::from(id);
+            self.frames.input.gamepad_connected(id);
+            for button in BUTTONS {
+                self.frames.input.gamepad_button_event(
+                    id,
+                    button,
+                    gamepad.is_pressed(button),
+                    false,
+                );
+            }
+            for axis in AXES {
+                if let Some(data) = gamepad.axis_data(axis) {
+                    self.frames.input.gamepad_axis_event(id, axis, data.value());
+                }
+            }
+        }
     }
 }
 
@@ -201,6 +299,9 @@ impl<A: Application> ApplicationHandler<WindowCommand> for PlatformApplication<A
         match event_loop.create_window(attributes) {
             Ok(window) => {
                 let state = WindowState::from_window(&window, settings.mode);
+                self.frames.input.set_scale_factor(state.scale_factor);
+                self.frames.input.set_focused(state.focused);
+                window.set_cursor_visible(self.cursor_visible);
                 log::info!("Created window: {}", settings.title);
                 self.window = Some(window);
                 if let Err(error) = self.publish(Some(state)) {
@@ -218,7 +319,16 @@ impl<A: Application> ApplicationHandler<WindowCommand> for PlatformApplication<A
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: WindowCommand) {
-        let WindowCommand::SetMode(mode) = event;
+        let mode = match event {
+            WindowCommand::SetMode(mode) => mode,
+            WindowCommand::SetCursorVisible(visible) => {
+                self.cursor_visible = visible;
+                if let Some(window) = &self.window {
+                    window.set_cursor_visible(visible);
+                }
+                return;
+            }
+        };
         self.config.window.mode = mode;
         if let Some(window) = &self.window {
             match mode {
@@ -263,6 +373,33 @@ impl<A: Application> ApplicationHandler<WindowCommand> for PlatformApplication<A
             event_loop.exit();
             return;
         }
+        match &event {
+            WindowEvent::Focused(focused) => self.frames.input.set_focused(*focused),
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.frames.input.set_scale_factor(*scale_factor)
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if let PhysicalKey::Code(key) = event.physical_key {
+                    self.frames.input.key_event(
+                        key,
+                        event.state == ElementState::Pressed,
+                        event.repeat,
+                    );
+                }
+            }
+            WindowEvent::MouseInput { button, state, .. } => {
+                self.frames
+                    .input
+                    .mouse_event(*button, *state == ElementState::Pressed);
+            }
+            WindowEvent::CursorMoved { position, .. } => self.frames.input.cursor_moved(*position),
+            WindowEvent::CursorLeft { .. } => self.frames.input.cursor_left(),
+            WindowEvent::MouseWheel { delta, .. } => self.frames.input.scroll(*delta),
+            _ => {}
+        }
+        if window.is_minimized() == Some(true) {
+            self.frames.input.discard_fixed();
+        }
         let minimized = window.is_minimized();
         let result = self
             .state
@@ -286,20 +423,33 @@ impl<A: Application> ApplicationHandler<WindowCommand> for PlatformApplication<A
         // winit reports None when the platform cannot determine minimization.
         if self.window.as_ref().and_then(Window::is_minimized) == Some(true) {
             self.timer = None;
+            self.frames.input.discard_fixed();
+            self.was_minimized = true;
             event_loop.set_control_flow(ControlFlow::Wait);
             return;
         }
 
         let now = Instant::now();
+        if self.was_minimized {
+            self.poll_gamepads();
+            self.frames.input.discard_gamepad_transitions();
+            self.was_minimized = false;
+        }
         // Recreate the timer on restore so paused time is not included in delta.
         let timer = self.timer.get_or_insert_with(|| UpdateTimer::new(now));
-        if let Some(elapsed) = timer.take_due(now)
-            && let Err(error) = self.frames.frame(&mut self.lifecycle, now, elapsed)
-        {
-            self.fail(event_loop, error);
-            return;
+        if let Some(elapsed) = timer.take_due(now) {
+            self.poll_gamepads();
+            if let Err(error) = self.frames.frame(&mut self.lifecycle, now, elapsed) {
+                self.fail(event_loop, error);
+                return;
+            }
         }
-        event_loop.set_control_flow(ControlFlow::WaitUntil(timer.next_update()));
+        event_loop.set_control_flow(ControlFlow::WaitUntil(
+            self.timer
+                .as_ref()
+                .expect("timer initialized")
+                .next_update(),
+        ));
     }
 }
 

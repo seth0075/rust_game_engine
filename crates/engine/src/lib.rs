@@ -6,9 +6,14 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 mod application;
+mod input;
 mod time;
 mod window;
 pub use application::{Application, ApplicationError, ApplicationResult};
+pub use input::{
+    ActionState, AxisBinding, GamepadAxis, GamepadButton, GamepadError, Input, InputButton,
+    InputConfig, InputContext, InputError, KeyCode, MouseButton,
+};
 pub use time::{
     Cooldown, FIXED_DELTA, MAX_FIXED_UPDATES, MAX_FRAME_DELTA, Time, TimeError, Timer, interpolate,
 };
@@ -47,6 +52,12 @@ pub enum EngineError {
     /// A thread panicked while updating the shared window state.
     #[error("window state is unavailable because its lock was poisoned")]
     WindowStatePoisoned,
+    /// Input configuration or context handling failed.
+    #[error("input error: {0}")]
+    Input(#[from] InputError),
+    /// The controller subsystem could not be initialized.
+    #[error("failed to initialize controller support: {0}")]
+    Gamepad(#[from] GamepadError),
     /// A timing value could not be represented.
     #[error("timing error: {0}")]
     Time(#[from] TimeError),
@@ -80,6 +91,8 @@ pub struct EngineConfig {
     pub asset_root: PathBuf,
     /// Title and initial logical size of the application window.
     pub window: WindowConfig,
+    /// Input contexts and physical-key bindings.
+    pub input: InputConfig,
 }
 
 /// Settings used when creating the application window.
@@ -147,6 +160,7 @@ impl Default for EngineConfig {
         Self {
             asset_root: PathBuf::from("assets"),
             window: WindowConfig::default(),
+            input: InputConfig::default(),
         }
     }
 }

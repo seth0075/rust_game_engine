@@ -5,10 +5,11 @@ edition = "2024"
 
 [dependencies]
 log = "0.4"
+gilrs = "0.11"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 toml = "0.8"
-winit = "0.30"
+winit = { version = "0.30", features = ["serde"] }
 
 [dev-dependencies]
 tempfile = "3"
