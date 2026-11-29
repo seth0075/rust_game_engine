@@ -1,10 +1,10 @@
 use rust_game_engine::{
-    Application, ApplicationResult, Atlas, BodyKind, Camera2d, CameraRenderMode, Character,
-    Collider, CollisionEventKind, CollisionWorld, DrawOptions, Engine, EngineConfig, GameObject,
-    Grid, GridCoord, Input, InputContext, KeyCode, LoadedMap, MovementConfig, MovementInput,
-    ObjectId, ObjectWorld, Rectangle, RenderScene, RenderSpace, Sprite, TextureFilter,
-    TileCollision, TileDefinition, TileId, TileProperties, Tilemap, Tileset, Time, Transform2d,
-    Vec2,
+    AnimationController, AnimationEvent, AnimationSet, Application, ApplicationResult, Atlas,
+    BodyKind, Camera2d, CameraRenderMode, Character, Collider, CollisionEventKind, CollisionWorld,
+    CompositeAnimator, Direction, DrawOptions, Engine, EngineConfig, GameObject, Grid, GridCoord,
+    Input, InputContext, KeyCode, LoadedMap, MovementConfig, MovementInput, ObjectId, ObjectWorld,
+    Rectangle, RenderScene, RenderSpace, Sprite, SpriteLayer, TextureFilter, TileCollision,
+    TileDefinition, TileId, TileProperties, Tilemap, Tileset, Time, Transform2d, Vec2,
 };
 use std::error::Error;
 use std::io;
@@ -35,6 +35,8 @@ struct Sandbox {
     player_collider: Collider,
     collision_world: CollisionWorld,
     collision_mode: bool,
+    animator: CompositeAnimator,
+    hat_objects: Vec<ObjectId>,
 }
 
 impl Sandbox {
@@ -117,16 +119,24 @@ impl Sandbox {
             position: Vec2::new(0.0, -30.0),
             ..Transform2d::default()
         })?;
-        let mut player_sprite = gem.clone();
+        // Animations are described by TOML files; the hat is a synchronized overlay layer.
+        let player_set = AnimationSet::load_shared(asset_root.join("player.toml"))?;
+        let hat_set = AnimationSet::load_shared(asset_root.join("hat.toml"))?;
+        let controller = AnimationController::new(player_set, "idle", Direction::Down)?;
+        let mut animator = CompositeAnimator::new(controller);
+        animator.add_layer(SpriteLayer::new("hat", hat_set, 4))?;
+        let mut player_sprite = Sprite::new(animator.base().set().texture().clone());
+        animator.base().apply_to_sprite(&mut player_sprite);
         player_sprite.position = [0.0, 0.0];
-        player_sprite.size = [14.0, 16.0];
-        player_sprite.opacity = 1.0;
-        player_object.set_sprite(Some(player_sprite))?;
+        player_sprite.size = [16.0, 16.0];
+        player_object.set_sprite(Some(player_sprite.clone()))?;
         player_object.set_layer(4);
         // The collider covers the character's feet, so its head can overlap walls.
         let player_collider = Collider::new(Vec2::new(0.0, -4.0), Vec2::new(10.0, 6.0))?;
         player_object.set_collider(Some(player_collider))?;
         let player = player_world.create(player_object)?;
+        let hat_objects =
+            animator.create_layer_objects(&mut player_world, player, &player_sprite)?;
         let mut zone = GameObject::new();
         zone.set_transform(Transform2d {
             position: Vec2::new(-40.0, -30.0),
@@ -172,6 +182,8 @@ impl Sandbox {
             player_collider,
             collision_world: CollisionWorld::new(16.0)?,
             collision_mode: false,
+            animator,
+            hat_objects,
         })
     }
 
@@ -179,6 +191,35 @@ impl Sandbox {
         self.character = Character::new(&self.player_world, self.player, self.character.config())?;
         self.player_enabled = enabled;
         log::info!("Player enabled: {enabled}");
+        Ok(())
+    }
+
+    // Chooses the animation from the character's movement, advances it, and
+    // copies the current frames onto the player and its overlay objects.
+    fn update_player_animation(&mut self, delta: Duration, wave: bool) -> ApplicationResult {
+        let facing = self.character.facing();
+        if wave {
+            self.animator.base_mut().play("wave", facing)?;
+        }
+        self.animator
+            .play_movement(self.character.state(), facing)?;
+        for event in self.animator.update(delta)? {
+            match event {
+                AnimationEvent::Frame { name, .. } => log::debug!("Animation event: {name}"),
+                AnimationEvent::Finished => log::info!("Animation finished"),
+                AnimationEvent::Looped => {}
+            }
+        }
+        let player = self
+            .player_world
+            .get_mut(self.player)
+            .expect("player object exists");
+        if let Some(mut sprite) = player.sprite().cloned() {
+            self.animator.base().apply_to_sprite(&mut sprite);
+            player.set_sprite(Some(sprite))?;
+        }
+        self.animator
+            .apply_to_objects(&mut self.player_world, &self.hat_objects)?;
         Ok(())
     }
 
@@ -336,6 +377,14 @@ impl Application for Sandbox {
             let visible = !self.tilemap.layer_visible(self.detail_layer)?;
             self.tilemap.set_layer_visible(self.detail_layer, visible)?;
             log::info!("Tilemap detail layer visible: {visible}");
+        }
+        if self.camera_mode && self.player_enabled {
+            if input.key_pressed(KeyCode::KeyH) {
+                let enabled = !self.animator.layers()[0].enabled;
+                self.animator.set_layer_enabled("hat", enabled)?;
+                log::info!("Hat layer: {enabled}");
+            }
+            self.update_player_animation(time.delta(), input.key_pressed(KeyCode::KeyF))?;
         }
         let movement = Vec2::new(
             direction(KeyCode::ArrowRight, KeyCode::ArrowLeft),
@@ -716,6 +765,59 @@ mod tests {
         sandbox.set_player_enabled(true).unwrap();
         assert_eq!(sandbox.character.position(), before);
         assert_eq!(sandbox.character.velocity(), Vec2::ZERO);
+    }
+
+    #[test]
+    fn player_animation_follows_movement_and_wave_overrides_walking() {
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("assets");
+        let atlas = Atlas::load(assets.join("sprites.toml")).unwrap();
+        let mut sandbox = Sandbox::new(&atlas, &assets).unwrap();
+        sandbox.set_player_enabled(true).unwrap();
+        assert_eq!(sandbox.animator.base().state(), "idle");
+        for _ in 0..10 {
+            let input = MovementInput::new(Vec2::X, Vec2::X, false).unwrap();
+            sandbox
+                .character
+                .fixed_update(
+                    &mut sandbox.player_world,
+                    input,
+                    Duration::from_secs_f32(1.0 / 60.0),
+                )
+                .unwrap();
+        }
+        sandbox
+            .update_player_animation(Duration::from_millis(100), false)
+            .unwrap();
+        assert_eq!(sandbox.animator.base().state(), "walk");
+        assert_eq!(sandbox.animator.base().direction(), Direction::Right);
+
+        sandbox
+            .update_player_animation(Duration::from_millis(10), true)
+            .unwrap();
+        assert_eq!(sandbox.animator.base().state(), "wave");
+        sandbox
+            .update_player_animation(Duration::from_millis(10), false)
+            .unwrap();
+        assert_eq!(sandbox.animator.base().state(), "wave");
+        // The finished wave hands over to idle, and the next update resumes walking.
+        sandbox
+            .update_player_animation(Duration::from_secs(1), false)
+            .unwrap();
+        sandbox
+            .update_player_animation(Duration::from_millis(10), false)
+            .unwrap();
+        assert_eq!(sandbox.animator.base().state(), "walk");
+
+        let hat = sandbox.hat_objects[0];
+        assert!(sandbox.player_world.get(hat).unwrap().visible());
+        sandbox.animator.set_layer_enabled("hat", false).unwrap();
+        sandbox
+            .update_player_animation(Duration::from_millis(10), false)
+            .unwrap();
+        assert!(!sandbox.player_world.get(hat).unwrap().visible());
     }
 
     #[test]

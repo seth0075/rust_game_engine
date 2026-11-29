@@ -107,7 +107,7 @@ pub struct TextureRegion {
 }
 
 impl TextureRegion {
-    fn validate(self, size: [u32; 2]) -> Result<(), SpriteError> {
+    pub(crate) fn validate(self, size: [u32; 2]) -> Result<(), SpriteError> {
         if self.width == 0
             || self.height == 0
             || self.x.checked_add(self.width).is_none_or(|x| x > size[0])

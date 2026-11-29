@@ -1,0 +1,50 @@
+# Placeholder character sheet: 8 columns x 4 rows of 16x16 cells.
+# Rows: 0 = down, 1 = up, 2 = left, 3 = right.
+# Columns: 0 = idle, 1-4 = walk cycle, 5-7 = wave.
+image = "player.png"
+frame_size = [16, 16]
+
+[states.idle]
+priority = 0
+frame_duration = 0.5
+
+[states.idle.directions]
+down = [[0, 0]]
+up = [[0, 1]]
+left = [[0, 2]]
+right = [[0, 3]]
+
+[states.walk]
+priority = 1
+frame_duration = 0.12
+
+[states.walk.directions]
+down = [[1, 0], [2, 0], { cell = [3, 0], events = ["footstep"] }, [4, 0]]
+up = [[1, 1], [2, 1], { cell = [3, 1], events = ["footstep"] }, [4, 1]]
+left = [[1, 2], [2, 2], { cell = [3, 2], events = ["footstep"] }, [4, 2]]
+right = [[1, 3], [2, 3], { cell = [3, 3], events = ["footstep"] }, [4, 3]]
+
+# Running reuses the walk frames, played faster.
+[states.run]
+priority = 1
+speed = 1.6
+frame_duration = 0.12
+
+[states.run.directions]
+down = [[1, 0], [2, 0], { cell = [3, 0], events = ["footstep"] }, [4, 0]]
+up = [[1, 1], [2, 1], { cell = [3, 1], events = ["footstep"] }, [4, 1]]
+left = [[1, 2], [2, 2], { cell = [3, 2], events = ["footstep"] }, [4, 2]]
+right = [[1, 3], [2, 3], { cell = [3, 3], events = ["footstep"] }, [4, 3]]
+
+# A one-shot action: it cannot be interrupted by walking and returns to idle.
+[states.wave]
+priority = 5
+looping = false
+next = "idle"
+frame_duration = 0.2
+
+[states.wave.directions]
+down = [[5, 0], [6, 0], [5, 0], [6, 0]]
+up = [[5, 1], [6, 1], [5, 1], [6, 1]]
+left = [[5, 2], [6, 2], [5, 2], [6, 2]]
+right = [[5, 3], [6, 3], [5, 3], [6, 3]]

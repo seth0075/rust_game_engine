@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+mod animation;
 mod application;
 mod camera;
 mod collision;
@@ -18,6 +19,10 @@ mod sprite;
 mod tilemap;
 mod time;
 mod window;
+pub use animation::{
+    AnimationClip, AnimationController, AnimationError, AnimationEvent, AnimationFrame,
+    AnimationSet, AnimationState, Animator, CompositeAnimator, LayerFrame, SpriteLayer,
+};
 pub use application::{Application, ApplicationError, ApplicationResult};
 pub use camera::{Bounds2, Camera2d, CameraError, CameraRenderMode, Viewport};
 pub use collision::{

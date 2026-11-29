@@ -775,6 +775,56 @@ In the sandbox, press K in camera mode (with the player enabled with B) to
 turn on collision: the player is stopped by solid tiles and the map edge, and
 colliders and solid tiles are outlined (red tiles; green dynamic, blue static,
 yellow trigger). Walking into the yellow zone logs enter and exit events.
+
+## Sprite animation
+
+An `AnimationClip` is a list of `AnimationFrame`s (a texture region, a duration
+and optional event names) that either loops or plays once. An `Animator` plays
+one clip: `update(delta)` advances it and returns `AnimationEvent`s (`Frame`
+for named per-frame events, `Looped`, and `Finished`). A non-looping clip holds
+its last frame. `set_speed` scales playback (0 pauses).
+
+Clips are grouped into named states in an `AnimationSet`, one clip per facing
+`Direction`. A missing direction uses the mirrored opposite (drawn with
+`flip_x`), then the nearest cardinal direction, then any clip. An
+`AnimationController` picks the state and direction:
+
+- `play_movement(MovementState, facing)` maps idle, walking, and running to the
+  `idle`, `walk`, and `run` states (`run` falls back to `walk`, `walk` to
+  `idle`). The facing comes from `Character::facing`, so an idle character keeps
+  looking the way it last moved.
+- Turning within a state keeps the cycle position, so walking stays smooth.
+- While a one-shot (non-looping) state is playing, lower-priority requests are
+  ignored. When it ends it moves to its `next` state. `force` ignores priority.
+- `apply_to_sprite` copies the current frame and mirroring onto a `Sprite`.
+
+A `CompositeAnimator` adds `SpriteLayer`s (clothing, equipment, a hat) that use
+the same state names as the base. Each layer samples its own clip at the same
+fraction of the cycle as the base, so layers stay in step even with different
+frame counts. `create_layer_objects` makes child objects of the character and
+`apply_to_objects` updates them each frame; disabled layers are hidden.
+
+`AnimationSet::load` reads a TOML file (see [player.toml](assets/player.toml)):
+
+```toml
+image = "player.png"   # relative to the file
+frame_size = [16, 16]
+
+[states.walk]
+priority = 1
+frame_duration = 0.12  # default for frames without their own duration
+looping = true
+next = "idle"          # state to enter when a non-looping clip ends
+
+[states.walk.directions]
+down = [[1, 0], { cell = [2, 0], duration = 0.2, events = ["footstep"] }]
+```
+
+Frames are `[column, row]` cells of `frame_size` pixels. In the sandbox, with the
+player enabled (B in camera mode), the character animates while walking and
+running, F plays a one-shot wave, and H toggles a hat overlay. Footstep events
+are logged at debug level. The sheets are generated placeholder art.
+
 ## Game loop and time
 
 Each frame runs variable `update`, zero or more `fixed_update` callbacks, then

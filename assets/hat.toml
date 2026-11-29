@@ -1,0 +1,46 @@
+# Hat overlay for player.toml. It has two walk frames where the body has four,
+# so synchronization is by position in the cycle rather than by frame number.
+image = "hat.png"
+frame_size = [16, 16]
+
+[states.idle]
+frame_duration = 0.5
+
+[states.idle.directions]
+down = [[0, 0]]
+up = [[0, 1]]
+left = [[0, 2]]
+right = [[0, 3]]
+
+[states.walk]
+priority = 1
+frame_duration = 0.24
+
+[states.walk.directions]
+down = [[2, 0], [1, 0]]
+up = [[2, 1], [1, 1]]
+left = [[2, 2], [1, 2]]
+right = [[2, 3], [1, 3]]
+
+[states.run]
+priority = 1
+speed = 1.6
+frame_duration = 0.24
+
+[states.run.directions]
+down = [[2, 0], [1, 0]]
+up = [[2, 1], [1, 1]]
+left = [[2, 2], [1, 2]]
+right = [[2, 3], [1, 3]]
+
+[states.wave]
+priority = 5
+looping = false
+next = "idle"
+frame_duration = 0.4
+
+[states.wave.directions]
+down = [[0, 0], [0, 0]]
+up = [[0, 1], [0, 1]]
+left = [[0, 2], [0, 2]]
+right = [[0, 3], [0, 3]]
