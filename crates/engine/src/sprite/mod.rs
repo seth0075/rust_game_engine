@@ -146,7 +146,10 @@ pub enum TextureFilter {
     Linear,
 }
 
-/// A textured quad in normalized device coordinates.
+/// A textured quad in scene coordinates.
+///
+/// These are normalized device coordinates without a camera, or world units
+/// when a camera is set on the scene.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sprite {
     /// Source image.
@@ -155,7 +158,7 @@ pub struct Sprite {
     pub region: TextureRegion,
     /// World position of the origin; x increases right and y increases up.
     pub position: [f32; 2],
-    /// Unscaled width and height in normalized device coordinates.
+    /// Unscaled width and height in scene coordinates.
     pub size: [f32; 2],
     /// Pivot in normalized local coordinates: [0, 0] bottom-left, [1, 1] top-right.
     pub origin: [f32; 2],
@@ -167,6 +170,8 @@ pub struct Sprite {
     pub flip_x: bool,
     /// Mirror the image vertically without moving the pivot.
     pub flip_y: bool,
+    /// Swap the texture's horizontal and vertical axes before other flips.
+    pub flip_diagonal: bool,
     /// Linear RGB multiplier, with each component from 0 to 1.
     pub tint: [f32; 3],
     /// Alpha multiplier from 0 to 1.
@@ -194,6 +199,7 @@ impl Sprite {
             scale: [1.0, 1.0],
             flip_x: false,
             flip_y: false,
+            flip_diagonal: false,
             tint: [1.0; 3],
             opacity: 1.0,
             filter: TextureFilter::Nearest,

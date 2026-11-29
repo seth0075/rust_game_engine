@@ -4,7 +4,7 @@ use std::sync::{Arc, Weak};
 use wgpu::util::DeviceExt;
 
 use crate::sprite::TextureData;
-use crate::{GraphicsError, Sprite, TextureFilter};
+use crate::{GraphicsError, Mat4, Sprite, TextureFilter};
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -41,19 +41,32 @@ struct SpriteUniform {
     uv_rect: [f32; 4],
     uv_limits: [f32; 4],
     tint: [f32; 4],
+    diagonal: [f32; 4],
 }
 
 impl SpriteUniform {
-    fn new(sprite: &Sprite) -> Self {
+    #[cfg(test)]
+    fn new(sprite: &Sprite, view_projection: Mat4) -> Self {
+        Self::with_model(sprite, view_projection, None)
+    }
+
+    fn with_model(sprite: &Sprite, view_projection: Mat4, cached_model: Option<Mat4>) -> Self {
         let (mut uv_rect, uv_limits) = sprite.region.uv(sprite.texture.size());
-        if sprite.flip_x {
+        let (flip_x, flip_y) = if sprite.flip_diagonal {
+            (sprite.flip_y, sprite.flip_x)
+        } else {
+            (sprite.flip_x, sprite.flip_y)
+        };
+        if flip_x {
             uv_rect.swap(0, 2);
         }
-        if sprite.flip_y {
+        if flip_y {
             uv_rect.swap(1, 3);
         }
         Self {
-            matrix: sprite.matrix(),
+            matrix: (view_projection
+                * cached_model.unwrap_or_else(|| Mat4::from_cols_array_2d(&sprite.matrix())))
+            .to_cols_array_2d(),
             uv_rect,
             uv_limits,
             tint: [
@@ -62,6 +75,7 @@ impl SpriteUniform {
                 sprite.tint[2],
                 sprite.opacity,
             ],
+            diagonal: [f32::from(sprite.flip_diagonal), 0.0, 0.0, 0.0],
         }
     }
 }
@@ -73,38 +87,33 @@ struct CachedTexture {
     linear: wgpu::BindGroup,
 }
 
-struct UniformSlot {
+struct InstanceBuffer {
     buffer: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
+    capacity: usize,
+}
+
+struct Batch {
+    buffer: usize,
+    start: u32,
+    end: u32,
+    texture: usize,
+    filter: TextureFilter,
 }
 
 pub(crate) struct SpriteRenderer {
     pipeline: wgpu::RenderPipeline,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
-    uniform_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
     nearest: wgpu::Sampler,
     linear: wgpu::Sampler,
     textures: HashMap<usize, CachedTexture>,
-    uniforms: Vec<UniformSlot>,
+    instances: Vec<InstanceBuffer>,
+    batches: Vec<Batch>,
 }
 
 impl SpriteRenderer {
     pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        let uniform_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("sprite uniform layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
         let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sprite texture layout"),
             entries: &[
@@ -128,7 +137,7 @@ impl SpriteRenderer {
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("sprite pipeline layout"),
-            bind_group_layouts: &[&uniform_layout, &texture_layout],
+            bind_group_layouts: &[&texture_layout],
             push_constant_ranges: &[],
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -137,6 +146,10 @@ impl SpriteRenderer {
         });
         const ATTRIBUTES: [wgpu::VertexAttribute; 2] =
             wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2];
+        const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
+            2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
+            6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Float32x4
+        ];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("sprite pipeline"),
             layout: Some(&pipeline_layout),
@@ -144,11 +157,18 @@ impl SpriteRenderer {
                 module: &shader,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
-                buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &ATTRIBUTES,
-                }],
+                buffers: &[
+                    wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Vertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &ATTRIBUTES,
+                    },
+                    wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<SpriteUniform>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &INSTANCE_ATTRIBUTES,
+                    },
+                ],
             },
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
@@ -190,25 +210,39 @@ impl SpriteRenderer {
             pipeline,
             vertices,
             indices,
-            uniform_layout,
             texture_layout,
             nearest: sampler(wgpu::FilterMode::Nearest),
             linear: sampler(wgpu::FilterMode::Linear),
             textures: HashMap::new(),
-            uniforms: Vec::new(),
+            instances: Vec::new(),
+            batches: Vec::new(),
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         sprites: &[Sprite],
+        view_projection: Mat4,
+    ) -> Result<(), GraphicsError> {
+        let draws: Vec<_> = sprites
+            .iter()
+            .map(|sprite| (sprite, view_projection, None))
+            .collect();
+        self.prepare_draws(device, queue, &draws)
+    }
+
+    pub(crate) fn prepare_draws(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        sprites: &[(&Sprite, Mat4, Option<Mat4>)],
     ) -> Result<(), GraphicsError> {
         self.textures
             .retain(|_, texture| texture.source.strong_count() > 0);
-        self.uniforms.truncate(sprites.len());
-        for (index, sprite) in sprites.iter().enumerate() {
+        for (sprite, _, _) in sprites {
             let key = Arc::as_ptr(&sprite.texture.data) as usize;
             if !self.textures.contains_key(&key) {
                 let [width, height] = sprite.texture.size();
@@ -270,47 +304,88 @@ impl SpriteRenderer {
                     },
                 );
             }
-            if index == self.uniforms.len() {
-                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("sprite uniform"),
-                    size: std::mem::size_of::<SpriteUniform>() as u64,
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("sprite uniform bind group"),
-                    layout: &self.uniform_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: buffer.as_entire_binding(),
-                    }],
-                });
-                self.uniforms.push(UniformSlot { buffer, bind_group });
+        }
+        self.batches.clear();
+        // Split large frames into reusable GPU buffers within the device limit.
+        let max_instances = (device.limits().max_buffer_size
+            / std::mem::size_of::<SpriteUniform>() as u64)
+            .min(4096) as usize;
+        if max_instances == 0 {
+            return Err(GraphicsError::InstanceBufferTooSmall);
+        }
+        for (buffer_index, chunk) in sprites.chunks(max_instances).enumerate() {
+            let capacity = chunk.len().next_power_of_two().min(max_instances);
+            if buffer_index == self.instances.len()
+                || self.instances[buffer_index].capacity < chunk.len()
+            {
+                let slot = InstanceBuffer {
+                    buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("sprite instances"),
+                        size: (capacity * std::mem::size_of::<SpriteUniform>()) as u64,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    }),
+                    capacity,
+                };
+                if buffer_index == self.instances.len() {
+                    self.instances.push(slot);
+                } else {
+                    self.instances[buffer_index] = slot;
+                }
             }
+            let data: Vec<_> = chunk
+                .iter()
+                .map(|(sprite, projection, model)| {
+                    SpriteUniform::with_model(sprite, *projection, *model)
+                })
+                .collect();
             queue.write_buffer(
-                &self.uniforms[index].buffer,
+                &self.instances[buffer_index].buffer,
                 0,
-                bytemuck::bytes_of(&SpriteUniform::new(sprite)),
+                bytemuck::cast_slice(&data),
             );
+            // Only merge adjacent compatible sprites: changing their order
+            // would change the result when transparent sprites overlap.
+            for (index, (sprite, _, _)) in chunk.iter().enumerate() {
+                let key = Arc::as_ptr(&sprite.texture.data) as usize;
+                if let Some(last) = self.batches.last_mut()
+                    && last.buffer == buffer_index
+                    && last.texture == key
+                    && last.filter == sprite.filter
+                {
+                    last.end += 1;
+                } else {
+                    self.batches.push(Batch {
+                        buffer: buffer_index,
+                        start: index as u32,
+                        end: index as u32 + 1,
+                        texture: key,
+                        filter: sprite.filter,
+                    });
+                }
+            }
         }
         Ok(())
     }
 
-    pub(crate) fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, sprites: &[Sprite]) {
+    pub(crate) fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
         pass.set_pipeline(&self.pipeline);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
-        for (index, sprite) in sprites.iter().enumerate() {
-            let key = Arc::as_ptr(&sprite.texture.data) as usize;
-            let texture = &self.textures[&key];
-            let bind_group = match sprite.filter {
+        for batch in &self.batches {
+            let texture = &self.textures[&batch.texture];
+            let bind_group = match batch.filter {
                 TextureFilter::Nearest => &texture.nearest,
                 TextureFilter::Linear => &texture.linear,
             };
-            pass.set_bind_group(0, &self.uniforms[index].bind_group, &[]);
-            pass.set_bind_group(1, bind_group, &[]);
-            pass.draw_indexed(0..INDICES.len() as u32, 0, 0..1);
+            pass.set_vertex_buffer(1, self.instances[batch.buffer].buffer.slice(..));
+            pass.set_bind_group(0, bind_group, &[]);
+            pass.draw_indexed(0..INDICES.len() as u32, 0, batch.start..batch.end);
         }
+    }
+
+    pub(crate) fn draw_calls(&self) -> usize {
+        self.batches.len()
     }
 }
 
@@ -335,7 +410,7 @@ mod tests {
         sprite.flip_y = true;
         sprite.tint = [0.5, 0.25, 1.0];
         sprite.opacity = 0.4;
-        let uniform = SpriteUniform::new(&sprite);
+        let uniform = SpriteUniform::new(&sprite, Mat4::IDENTITY);
         assert_eq!(uniform.uv_rect, [0.5, 0.75, 0.25, 0.25]);
         assert_eq!(uniform.uv_limits, [0.3125, 0.375, 0.4375, 0.625]);
         assert_eq!(uniform.tint, [0.5, 0.25, 1.0, 0.4]);
@@ -390,7 +465,9 @@ mod tests {
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             });
-            renderer.prepare(&device, &queue, &sprites).unwrap();
+            renderer
+                .prepare(&device, &queue, &sprites, Mat4::IDENTITY)
+                .unwrap();
             let mut encoder = device.create_command_encoder(&Default::default());
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -407,7 +484,7 @@ mod tests {
                     timestamp_writes: None,
                     occlusion_query_set: None,
                 });
-                renderer.draw(&mut pass, &sprites);
+                renderer.draw(&mut pass);
             }
             encoder.copy_texture_to_buffer(
                 target.as_image_copy(),
@@ -460,7 +537,7 @@ mod tests {
         let mut red = sprite.clone();
         red.position = [-0.5, 0.0];
         red.size = [1.0, 2.0];
-        let mut green = sprite;
+        let mut green = sprite.clone();
         green.position = [0.5, 0.0];
         green.size = [1.0, 2.0];
         green.region = TextureRegion {
@@ -475,5 +552,91 @@ mod tests {
         assert_eq!(pixel(&two, 16), &[255, 0, 0, 255]);
         let tinted = pixel(&two, 48);
         assert!((90..=105).contains(&tinted[1]) && (220..=230).contains(&tinted[2]));
+        assert_eq!(renderer.draw_calls(), 1);
+
+        let mut red = sprite_for_region(&sprite, 0);
+        let mut green = sprite_for_region(&sprite, 2);
+        red.opacity = 0.5;
+        green.opacity = 0.5;
+        let red_then_green = render(&mut renderer, vec![red.clone(), green.clone()]);
+        assert_eq!(renderer.draw_calls(), 1);
+        let green_then_red = render(&mut renderer, vec![green.clone(), red.clone()]);
+        assert_ne!(pixel(&red_then_green, 32), pixel(&green_then_red, 32));
+        assert_eq!(renderer.draw_calls(), 1);
+        green.filter = TextureFilter::Nearest;
+        render(&mut renderer, vec![red.clone(), green, red.clone()]);
+        assert_eq!(renderer.draw_calls(), 3);
+
+        let path = dir.path().join("corners.png");
+        let colors = [
+            [255, 0, 0, 255],
+            [0, 255, 0, 255],
+            [0, 0, 255, 255],
+            [255, 255, 0, 255],
+        ];
+        let mut corners = image::RgbaImage::new(4, 2);
+        for y in 0..2 {
+            for x in 0..4 {
+                corners.put_pixel(x, y, image::Rgba(colors[(y * 2 + x / 2) as usize]));
+            }
+        }
+        corners.save(&path).unwrap();
+        let mut transformed = Sprite::new(Texture::load_png(path).unwrap());
+        transformed.size = [2.0, 2.0];
+        for diagonal in [false, true] {
+            for horizontal in [false, true] {
+                for vertical in [false, true] {
+                    transformed.flip_diagonal = diagonal;
+                    transformed.flip_x = horizontal;
+                    transformed.flip_y = vertical;
+                    let output = render(&mut renderer, vec![transformed.clone()]);
+                    for source_y in 0..2 {
+                        for source_x in 0..2 {
+                            // Apply the Tiled transformations to source corners in order.
+                            let (mut x, mut y) = (source_x, source_y);
+                            if diagonal {
+                                (x, y) = (y, x);
+                            }
+                            if horizontal {
+                                x = 1 - x;
+                            }
+                            if vertical {
+                                y = 1 - y;
+                            }
+                            let offset = (y * 16 + 8) * 256 + (x * 32 + 16) * 4;
+                            assert_eq!(
+                                &output[offset..offset + 4],
+                                &colors[source_y * 2 + source_x],
+                                "diagonal={diagonal}, horizontal={horizontal}, vertical={vertical}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        let many = vec![red; 4097];
+        render(&mut renderer, many.clone());
+        assert_eq!(renderer.draw_calls(), 2);
+        assert!(renderer.instances[0].capacity >= 4096);
+        let buffer_count = renderer.instances.len();
+        renderer
+            .prepare(&device, &queue, &many[..1], Mat4::IDENTITY)
+            .unwrap();
+        assert_eq!(renderer.instances.len(), buffer_count);
+    }
+
+    fn sprite_for_region(sprite: &Sprite, x: u32) -> Sprite {
+        let mut sprite = sprite.clone();
+        sprite.position = [0.0, 0.0];
+        sprite.size = [2.0, 2.0];
+        sprite.region = TextureRegion {
+            x,
+            y: 0,
+            width: 1,
+            height: 1,
+        };
+        sprite.tint = [1.0; 3];
+        sprite
     }
 }

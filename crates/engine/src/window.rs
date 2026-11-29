@@ -10,7 +10,7 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 use crate::application::{FrameRunner, Lifecycle, UpdateTimer, combine_results};
 use crate::graphics::Graphics;
-use crate::{Application, EngineConfig, EngineError, EngineResult, Input, WindowMode};
+use crate::{Application, EngineConfig, EngineError, EngineResult, Input, RenderStats, WindowMode};
 
 /// A snapshot of the window's current state.
 #[derive(Debug, Clone, PartialEq)]
@@ -25,6 +25,8 @@ pub struct WindowState {
     pub minimized: Option<bool>,
     /// The most recently requested mode; the window manager may adjust it.
     pub requested_mode: WindowMode,
+    /// Statistics from the most recently presented frame, if any.
+    pub render_stats: Option<RenderStats>,
 }
 
 impl WindowState {
@@ -40,6 +42,7 @@ impl WindowState {
             focused: window.has_focus(),
             minimized: window.is_minimized(),
             requested_mode,
+            render_stats: None,
         }
     }
 
@@ -392,10 +395,29 @@ impl<A: Application> ApplicationHandler<WindowCommand> for PlatformApplication<A
             WindowEvent::RedrawRequested => {
                 if window.is_minimized() != Some(true)
                     && let Some(graphics) = &mut self.graphics
-                    && let Err(error) = graphics.render(&self.frames.scene)
                 {
-                    self.fail(event_loop, error.into());
-                    return;
+                    match graphics.render(&self.frames.scene) {
+                        Ok(Some(stats)) => {
+                            let result = self
+                                .state
+                                .lock()
+                                .map_err(|_| EngineError::WindowStatePoisoned)
+                                .map(|mut state| {
+                                    if let Some(state) = state.as_mut() {
+                                        state.render_stats = Some(stats);
+                                    }
+                                });
+                            if let Err(error) = result {
+                                self.fail(event_loop, error);
+                                return;
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            self.fail(event_loop, error.into());
+                            return;
+                        }
+                    }
                 }
             }
             WindowEvent::Resized(size) => {
@@ -503,6 +525,7 @@ mod tests {
             focused: true,
             minimized: Some(false),
             requested_mode: WindowMode::Windowed,
+            render_stats: None,
         };
         state.handle_event(&WindowEvent::Resized(PhysicalSize::new(0, 0)), Some(true));
         state.handle_event(&WindowEvent::Focused(false), Some(true));
@@ -530,6 +553,7 @@ mod tests {
             focused: false,
             minimized: None,
             requested_mode: WindowMode::Windowed,
+            render_stats: None,
         };
         assert_eq!(state.logical_size(), LogicalSize::new(1200.0, 900.0));
         state.scale_factor = 1.5;

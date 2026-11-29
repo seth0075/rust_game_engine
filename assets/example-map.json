@@ -1,0 +1,43 @@
+{
+  "orientation": "orthogonal",
+  "renderorder": "right-down",
+  "infinite": false,
+  "width": 8,
+  "height": 4,
+  "tilewidth": 16,
+  "tileheight": 16,
+  "properties": [
+    { "name": "description", "type": "string", "value": "A small Tiled-format example" }
+  ],
+  "tilesets": [
+    {
+      "firstgid": 1,
+      "tilewidth": 16,
+      "tileheight": 16,
+      "tilecount": 1,
+      "columns": 1,
+      "image": "sprites.png"
+    }
+  ],
+  "layers": [
+    {
+      "type": "tilelayer",
+      "name": "flowers",
+      "width": 8,
+      "height": 4,
+      "data": [
+        1, 0, 1, 0, 1, 0, 1, 0,
+        0, 1, 0, 1, 0, 1, 0, 1,
+        1, 0, 2147483649, 0, 1, 0, 1, 0,
+        0, 1, 0, 1, 0, 1, 0, 1
+      ]
+    },
+    {
+      "type": "objectgroup",
+      "name": "objects",
+      "objects": [
+        { "id": 1, "name": "spawn", "x": 16, "y": 16, "point": true }
+      ]
+    }
+  ]
+}

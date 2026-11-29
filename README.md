@@ -138,8 +138,14 @@ the latest completed scene for redraws, including those caused by the OS.
 To try it, run `cargo run -p sandbox`. A colored triangle, rotating rectangle,
 and two pixel-art sprites should appear with crisp nearest-neighbor filtering.
 Use the arrow keys to move the rectangle, A/D to change its width, and W/S to
-change its height. Resize, minimize, and restore the window: the shapes should
-remain visible. Close it to stop the sandbox.
+change its height. Press C to toggle the 320×180 camera demo; in camera mode,
+the arrow keys move the camera and Z/X zoom in/out. The built-in triangle is
+also part of the world and moves with the camera. Resize, minimize, and restore
+the window: the shapes should remain visible. In camera mode, a small green
+screen-space bar stays in place while the camera moves. Close the window to
+stop the sandbox. Press T in camera mode to toggle the tilemap demo, and L to
+show or hide its gem layer. Press M in camera mode to load and toggle the
+bundled Tiled JSON example; its flower tiles appear to the right of the origin.
 
 ## Geometry and shaders
 
@@ -151,9 +157,9 @@ out vertex and matrix data to bytes for GPU buffers.
 
 The triangle uses three hardcoded vertices. The rectangle uses four vertices
 and six indices: the indices reuse the shared corners to draw two triangles.
-Each shape has its own uniform-buffer binding. The triangle's matrix is the
-identity; the rectangle's matrix scales, rotates about its center, and
-translates it. The engine uploads the rectangle's matrix when rendering, so
+Each shape has its own uniform-buffer binding. Without a camera the triangle's
+matrix is the identity; the rectangle's matrix scales, rotates about its center,
+and translates it. The engine uploads the rectangle's matrix when rendering, so
 changes made by the application appear at runtime.
 
 Implement `Application::render_scene` to request geometry. Its scene starts
@@ -196,6 +202,11 @@ square in pixels. Updating rectangle values in your application and submitting
 them in the next callback changes the displayed shape. Custom shaders and
 arbitrary meshes are not yet exposed through the scene API.
 
+These are the original coordinates used when no camera is supplied. With a
+camera, rectangle and sprite coordinates instead refer to world units.
+The built-in triangle's normalized vertices are scaled by half the virtual
+resolution into world units, so it retains its initial appearance at zoom 1.
+
 ## Textures and sprites
 
 `Texture::load_png(path)` reads a PNG and decodes it into RGBA pixels.
@@ -207,7 +218,8 @@ after the triangle and rectangle.
 `Sprite::new(texture)` uses the whole image. Set its position, size, origin,
 rotation, scale, flips, tint, opacity, filter, and optional pixel region before
 calling `scene.draw_sprite(sprite)?` in each `render_scene` callback. Position
-and size use the normalized device coordinates described above. The origin is
+and size use normalized device coordinates without a camera, or world units
+with a camera. The origin is
 the pivot in local coordinates: `[0, 0]` is bottom-left, `[0.5, 0.5]` is the
 center, and `[1, 1]` is top-right. Position specifies where that pivot appears;
 rotation is counterclockwise in radians, and scale is applied before rotation.
@@ -259,6 +271,325 @@ PNG, metadata, missing-region, invalid-region, and invalid-sprite errors are
 returned explicitly. A texture too large for the GPU is reported on rendering.
 An optional hardware-dependent pixel test can be run with
 `cargo test -p rust_game_engine gpu_renders_rgba_blending_flips_and_isolated_linear_atlas_regions -- --ignored`.
+
+## 2D coordinates and cameras
+
+The engine re-exports `glam::Vec2` and `Mat4`; `Bounds2` represents an
+axis-aligned rectangle in world coordinates. Use `Vec2::lerp` for vector
+interpolation and the existing `interpolate` helper for scalar `f64` values.
+World x increases right and y increases up. The camera looks at its world-space
+center with an orthographic projection; at zoom 1, one world unit is one
+virtual pixel. Zoom 2 shows half as much of the world.
+
+To opt into camera rendering, create a camera once and submit it in every
+`render_scene` callback, alongside world-space sprites and rectangles:
+
+```rust
+use rust_game_engine::{Application, ApplicationResult, Camera2d, Input, RenderScene, Sprite, Time};
+
+struct CameraDemo {
+    camera: Camera2d,
+    sprite: Sprite,
+}
+
+impl Application for CameraDemo {
+    fn render_scene(
+        &mut self,
+        _time: &mut Time,
+        _input: &mut Input,
+        _alpha: f64,
+        scene: &mut RenderScene,
+    ) -> ApplicationResult {
+        scene.set_camera(self.camera.clone());
+        scene.draw_sprite(self.sprite.clone())?;
+        Ok(())
+    }
+}
+
+// For example, construct the camera with Camera2d::new([320, 180])?.
+```
+
+`set_position`, `set_zoom`, and `follow` move the camera; `follow_smooth`
+uses a per-second responsiveness and a delta in seconds for frame-rate
+independent smoothing. `set_bounds(Some(Bounds2::new(min, max)?))` keeps the
+visible area inside the bounds where possible. If the view is larger than the
+bounds on an axis, it is centered on that axis. Invalid values return errors.
+
+The camera renders to an offscreen texture at its chosen virtual resolution.
+The image is presented with nearest-neighbor sampling at the largest integer
+scale that fits, centered with black letterbox bars. When the physical window
+is smaller than the virtual resolution, it instead scales down fractionally
+to fit; that case cannot be pixel-perfect. The camera keeps its smooth
+simulation position but snaps its rendered center to the virtual-pixel grid,
+then respects bounds. Rotated or subpixel-positioned objects and fractional
+zoom can still produce pixel-grid artifacts.
+
+`camera.viewport([width, height])` describes the viewport in physical window
+pixels, including its offset. `world_to_screen` and `screen_to_world` use
+physical pixels with a top-left origin and downward y; `screen_to_world`
+returns `None` in letterbox bars. Use `camera.mouse_world_position(&input,
+[width, height])` with the current physical window size (available from
+`WindowHandle::state()`) to obtain the world position under the cursor. These
+conversions use the snapped camera position actually rendered. Zero-sized
+windows return no coordinate.
+
+The optional GPU pixel test for scaling, letterboxing, and camera snapping is
+`cargo test -p rust_game_engine gpu_virtual_rendering_scales_pixels_letterboxes_and_snaps_camera -- --ignored`.
+
+## Reusable 2D rendering
+
+`RenderScene` collects commands during `render_scene`; the renderer executes
+them afterward. The original `draw_triangle` and `draw_rectangle` still draw
+first, with the latter replacing the previous legacy rectangle. `draw_sprite`
+queues a world sprite on layer zero. For layers and screen coordinates, submit
+a `SpriteDrawCommand` with `DrawOptions`:
+
+```rust
+use rust_game_engine::{DrawOptions, Rectangle, RenderScene, RenderSpace, Sprite, SpriteDrawCommand};
+
+fn draw(scene: &mut RenderScene, sprite: Sprite) -> Result<(), Box<dyn std::error::Error>> {
+    scene.set_y_sort(2, true);
+    scene.submit_sprite(SpriteDrawCommand {
+        sprite,
+        options: DrawOptions {
+            layer: 2,
+            sort_origin: Some([0.5, 0.0]), // local bottom-center, often an object's feet
+            ..DrawOptions::default()
+        },
+    })?;
+    let hud = DrawOptions { space: RenderSpace::Screen, ..DrawOptions::default() };
+    let frame = Rectangle { position: [36.0, 164.0], size: [56.0, 10.0], rotation: 0.0 };
+    scene.draw_filled_rectangle(frame, [0.1, 0.4, 0.2, 0.8], hud)?;
+    scene.draw_rectangle_outline(frame, 1.0, [1.0; 4], hud)?;
+    scene.draw_line([8.0, 151.0], [64.0, 151.0], 1.0, [1.0; 4], hud)?;
+    Ok(())
+}
+```
+
+Colors are linear RGBA values from 0 to 1. Lines have flat ends; outlines
+are drawn inside the rectangle and become filled if their thickness reaches
+half the smaller dimension. Invalid commands return errors without adding
+partial geometry.
+
+World commands draw before screen commands; within each space, lower layers
+draw first. Ties preserve submission order. Y sorting is opt-in per layer:
+higher world Y draws first so lower Y appears in front, with equal-Y ties
+remaining stable. A sorting origin uses the sprite's normalized local
+coordinates and follows its transform; by default the sprite position is used.
+The screen uses virtual pixels from the bottom-left, unaffected by camera
+movement or zoom, and is drawn inside the letterboxed viewport. Without a
+camera, both spaces use normalized device coordinates. Screen commands always
+draw after world commands, irrespective of layer.
+
+Each draw call has CPU and driver overhead. The renderer shares one quad and
+index buffer and uploads per-sprite instance data into reusable, dynamically
+grown buffers. Consecutive commands with the same texture and filter share an
+instanced draw call; texture/filter changes and the 4096-instance (or lower
+GPU buffer) limit split batches. Commands are never regrouped across
+intervening draws, which preserves transparency and layer ordering. Filled
+primitives use the same batched path. The camera's snapped visibility bounds conservatively cull
+offscreen world sprites, including rotated sprites; screen commands are not
+camera-culled.
+
+`Engine::window_handle()` can be saved before `run_application`. Its
+`state()?.and_then(|state| state.render_stats)` reports the latest successfully
+presented frame's draw calls, rendered and culled sprite counts, and CPU
+rendering time. Counts exclude primitives from sprite totals but include
+legacy geometry and the presentation pass in draw calls. CPU time measures
+preparation and submission, not asynchronous GPU execution. Minimized windows
+and skipped frames retain the last successful statistics.
+
+Run all adapter-dependent graphics tests with
+`cargo test -p rust_game_engine -- --ignored`.
+
+## Grid mathematics
+
+`Grid` describes a bounded rectangular grid; it does not yet store or render
+tiles. Construct it with a lower-left `GridCoord`, a number of columns and
+rows, and a positive, finite `Vec2` tile size in world units. Grid and world X
+increase right and Y increases up. Tile `(0, 0)` starts at world `(0, 0)`;
+the grid's minimum coordinate only determines which tiles are in bounds.
+
+```rust
+use rust_game_engine::{Grid, GridCoord, GridError, Vec2};
+
+fn example() -> Result<(), GridError> {
+    let grid = Grid::new(GridCoord::new(-2, -1), 4, 3, Vec2::new(16.0, 32.0))?;
+    let tile = grid.world_to_grid(Vec2::new(-0.5, -0.5))?;
+    assert_eq!(tile, GridCoord::new(-1, -1));
+    assert_eq!(grid.index_of(tile), Some(1));
+    assert_eq!(grid.coord_at(1), Some(tile));
+    assert_eq!(grid.grid_to_world(tile)?, Vec2::new(-16.0, -32.0));
+    assert_eq!(grid.neighbors4(tile).len(), 3);
+    Ok(())
+}
+```
+
+World-to-grid conversion uses floor, so negative positions map correctly.
+Each tile includes its lower edges and excludes its upper edges. Coordinate
+conversion works even outside the bounded grid; use `contains` or `index_of`
+to check bounds. Array indices run left-to-right, then bottom-to-top.
+`neighbors4` and `neighbors8` return only in-bounds neighbors; an out-of-bounds
+starting tile returns none.
+
+World positions use `f32`, so not every tile boundary is exactly representable.
+`grid_to_world` rounds an inexact lower boundary into its tile so it maps back
+to the same coordinate, and returns an error if no such `f32` position exists.
+Invalid tile sizes, nonfinite positions, and coordinate overflow also return
+explicit errors.
+
+## Tilesets and tilemaps
+
+A `TileId` identifies a definition within a `Tileset`. Each definition shares
+a texture and atlas region, filtering mode, collision property, and optional
+named TOML metadata. Duplicate IDs and invalid regions are rejected. Collision
+is data for game logic (`None` or a solid full tile); the engine does not yet
+perform physics or collision detection.
+
+```rust
+use rust_game_engine::{
+    Atlas, Grid, GridCoord, TextureFilter, TileCollision, TileDefinition,
+    TileId, TileProperties, Tilemap, Tileset, Vec2,
+};
+
+fn make_map(atlas: &Atlas) -> Result<Tilemap, Box<dyn std::error::Error>> {
+    let mut properties = TileProperties {
+        collision: TileCollision::Solid,
+        ..TileProperties::default()
+    };
+    properties.metadata.insert("description".into(), "flower".into());
+    let mut tileset = Tileset::default();
+    tileset.register(TileId(1), TileDefinition {
+        texture: atlas.texture().clone(),
+        region: atlas.region("flower")?,
+        filter: TextureFilter::Nearest,
+        properties,
+    })?;
+    let grid = Grid::new(GridCoord::new(-8, -4), 16, 8, Vec2::splat(16.0))?;
+    let mut map = Tilemap::new(grid, tileset);
+    let ground = map.add_layer(0)?;
+    map.set_tile(ground, GridCoord::new(0, 0), TileId(1))?;
+    assert_eq!(map.tile(ground, GridCoord::new(0, 0))?, Some(TileId(1)));
+    Ok(map)
+}
+```
+
+Layers are separate row-major arrays of optional IDs. `set_tile` replaces and
+returns the previous tile; `remove_tile` returns the removed ID. Invalid
+layers, coordinates, and unregistered IDs return errors. Add layers with
+`add_layer(render_layer)` and use `set_layer_visible` to hide or show them.
+Lower render-layer values draw first, and equal values preserve submission order.
+The map owns its tileset; `register_tile` adds definitions later without
+replacing IDs that are already in use.
+
+In `render_scene`, set the scene camera first, then call
+`map.draw_visible(scene)?`. It searches the camera's visible grid range and
+submits intersecting tiles from visible layers as batched world sprites.
+Keep that camera unchanged for the rest of the callback. With no camera,
+`draw_visible` submits the whole map; `draw_all` always submits the whole map,
+though the renderer can still cull its sprites. Both methods return the
+number of submitted tiles. Without a camera, tile world positions are treated
+as normalized device coordinates by the existing renderer.
+
+## Map files and chunked tilemaps
+
+`LoadedMap::load_native(path)` loads the engine's version 1 JSON format, and
+`LoadedMap::load_tiled(path)` imports an orthogonal Tiled JSON map. Both
+return a `LoadedMap` with a sparse `tiles` map, an ordered layer hierarchy,
+and custom properties. Paths to PNG images are relative to the map or the
+external JSON tileset that references them. Loading returns an error for bad
+dimensions, missing files, duplicate IDs, invalid regions, or unknown tiles.
+
+The native format uses world-oriented grid coordinates: X increases right and
+Y increases up. `bounds` is optional; omit it for a growable map. Cells are
+sparse, and an absent cell is empty. This example refers to the bundled PNG
+when saved in the assets directory:
+
+```json
+{
+  "version": 1,
+  "tile_size": [16, 16],
+  "bounds": { "min": [-2, -2], "size": [4, 4] },
+  "tiles": [
+    {
+      "id": 1,
+      "image": "sprites.png",
+      "region": { "x": 0, "y": 0, "width": 16, "height": 16 },
+      "solid": true,
+      "properties": { "terrain": "grass" }
+    }
+  ],
+  "properties": { "name": "Example" },
+  "layers": [
+    {
+      "kind": "tiles",
+      "name": "ground",
+      "cells": [{ "x": -1, "y": 0, "tile": 1, "flip_x": true }]
+    },
+    {
+      "kind": "objects",
+      "name": "objects",
+      "objects": [{ "id": 1, "name": "spawn", "position": [0, 0], "shape": "point" }]
+    }
+  ]
+}
+```
+
+Native cells optionally accept `flip_x`, `flip_y`, and `flip_diagonal`.
+Layers and objects default to visible. Objects support `rectangle`, `ellipse`,
+`point`, `polygon`, and `polyline` shapes; polygons and polylines have a
+`points` array of local `[x, y]` coordinates. Position is the top-left anchor
+for rectangles and ellipses; size is nonnegative and rotation is counterclockwise
+in radians. Map, layer, and object properties retain JSON values and their
+types. Tile properties are converted to TOML metadata and cannot contain null.
+
+The Tiled importer supports finite maps and infinite chunks, JSON arrays or
+base64 layer data (uncompressed, zlib, gzip, or zstd), the three orthogonal
+flip flags, embedded or external JSON tilesets, PNG atlas and image-collection
+tilesets, tile animations, nested groups, object layers, and custom properties.
+A boolean tile property named `solid` sets full-tile collision; other tile
+properties are metadata. Group visibility, opacity, and offsets are inherited
+at load time. Objects are data for the application, not automatically drawn or
+collided. A finite map's top edge is at `height * tileheight` in world Y; an
+infinite map's Tiled origin is world `(0, 0)`. Tiled rotation and polygon Y
+coordinates are converted to the engine's Y-up convention. Layer visibility
+can be changed through `map.tiles.set_layer_visible(index, visible)`; the
+imported hierarchy describes the initial state and is not synchronized with
+later tilemap edits.
+
+Only orthogonal, right-down maps are supported. XML `.tsx` tilesets, image
+layers, tile/text/template objects, tile collision object groups, tint,
+non-default parallax or blend modes, and transparent-color keys are rejected;
+grid-sized tileset rendering and non-default fill modes are also rejected.
+Export external tilesets as JSON and use PNG transparency instead. Tiled
+editor-only data and features not represented by these APIs are not simulated.
+
+`ChunkedTilemap` uses sparse 16-by-16 chunks, including at negative coordinates.
+Pass `None` for bounds to allow tiles to be added anywhere. `set_tile` edits or
+removes a cell and `take_modified_chunks` drains the changed chunk coordinates.
+Edits invalidate cached sprite transforms, including adjacent chunks affected
+by autotiling; unchanged static transforms are reused on subsequent frames.
+Textures and GPU instance buffers are reused, but visible instance data is
+still submitted each frame. Animations use the supplied simulation time:
+
+```rust
+# use rust_game_engine::{LoadedMap, RenderScene, Time};
+fn draw_map(map: &mut LoadedMap, scene: &mut RenderScene, time: &Time)
+    -> Result<(), Box<dyn std::error::Error>>
+{
+    map.tiles.draw_visible(scene, time.elapsed())?;
+    Ok(())
+}
+```
+
+Define animation frames with `set_animation`, using positive durations and
+registered tile IDs. `time.elapsed()` respects pause and time scaling; use
+`fixed_elapsed()` instead when animation should follow completed fixed steps.
+For autotiling, `set_autotile_rule` takes 256 registered tile IDs, indexed by
+an eight-neighbor bit mask: east, northeast, north, northwest, west, southwest,
+south, southeast, from bit 0 to bit 7. Paint connected cells with
+`paint_autotile`; only cells in the same group connect. Animation and autotile
+rules are runtime APIs; the native JSON format does not define them.
 
 ## Game loop and time
 

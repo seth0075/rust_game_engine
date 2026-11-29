@@ -4,8 +4,18 @@ use wgpu::util::DeviceExt;
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
 
+mod commands;
+mod pixel;
+#[cfg(test)]
+mod pixel_tests;
+
 use crate::sprite::renderer::SpriteRenderer;
-use crate::{Sprite, SpriteError};
+use crate::{Camera2d, Mat4, Sprite, SpriteError};
+pub(crate) use commands::visible as sprite_visible;
+pub(crate) use commands::visible_with_model as model_visible;
+use commands::{Command, CommandQueue};
+pub use commands::{DrawOptions, RenderSpace, SpriteDrawCommand};
+use pixel::PixelRenderer;
 
 /// Failures while initializing the GPU or presenting a frame.
 #[derive(Debug, thiserror::Error)]
@@ -30,35 +40,63 @@ pub enum GraphicsError {
         "rectangle position and rotation must be finite and dimensions must be finite and positive"
     )]
     InvalidRectangle,
+    /// Primitive coordinates, thickness, or color are invalid.
+    #[error(
+        "primitive coordinates and color must be finite; dimensions and thickness must be positive, and color components must be between 0 and 1"
+    )]
+    InvalidPrimitive,
+    /// GPU buffer limits cannot hold one sprite instance.
+    #[error("GPU buffer limit is too small for one sprite instance")]
+    InstanceBufferTooSmall,
     /// The decoded image is larger than the device supports.
     #[error("texture size {size:?} exceeds the device's maximum dimension {max}")]
     TextureTooLarge { size: [u32; 2], max: u32 },
 }
 
-/// A rectangle in normalized device coordinates, rotated around its center.
+/// A rectangle rotated around its center.
+///
+/// Coordinates are normalized device coordinates without a camera, and world
+/// units when a camera is set on the scene.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rectangle {
     /// Center position: x increases right, y increases up.
     pub position: [f32; 2],
-    /// Width and height before rotation, in normalized device coordinates.
+    /// Width and height before rotation, in scene coordinates.
     pub size: [f32; 2],
     /// Counterclockwise rotation in radians.
     pub rotation: f32,
 }
 
+/// Measurements for the most recently presented frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RenderStats {
+    /// GPU draw calls, including legacy geometry and the presentation pass.
+    pub draw_calls: usize,
+    /// Number of submitted sprites actually rendered (excluding primitives).
+    pub rendered_sprites: usize,
+    /// Number of world sprites skipped because they are outside the camera.
+    pub culled_sprites: usize,
+    /// CPU time spent preparing, submitting, and presenting the frame.
+    /// This does not measure asynchronous GPU execution time.
+    pub cpu_time: std::time::Duration,
+}
+
 /// Geometry requested for one frame.
 ///
-/// This initial renderer supports one built-in triangle, one rectangle, and
-/// multiple sprites. A new empty scene is supplied to each render callback.
+/// A new empty scene is supplied to each render callback.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct RenderScene {
     triangle: bool,
     rectangle: Option<Rectangle>,
-    sprites: Vec<Sprite>,
+    commands: CommandQueue,
+    camera: Option<Camera2d>,
 }
 
 impl RenderScene {
     /// Requests the built-in colored triangle.
+    ///
+    /// With a camera, its normalized coordinates are scaled by half the
+    /// virtual resolution to place it in world space at zoom 1.
     pub fn draw_triangle(&mut self) {
         self.triangle = true;
     }
@@ -78,12 +116,173 @@ impl RenderScene {
         Ok(())
     }
 
-    /// Appends a sprite to this frame, drawn after the triangle and rectangle.
+    /// Appends a world sprite on layer zero, after the legacy geometry.
     pub fn draw_sprite(&mut self, sprite: Sprite) -> Result<(), SpriteError> {
-        sprite.validate()?;
-        self.sprites.push(sprite);
+        self.submit_sprite(SpriteDrawCommand {
+            sprite,
+            options: DrawOptions::default(),
+        })
+    }
+
+    /// Queues a sprite without executing GPU commands immediately.
+    pub fn submit_sprite(&mut self, command: SpriteDrawCommand) -> Result<(), SpriteError> {
+        self.commands
+            .commands
+            .push(Command::new(command.sprite, command.options, false)?);
         Ok(())
     }
+
+    pub(crate) fn submit_sprites(
+        &mut self,
+        commands: Vec<SpriteDrawCommand>,
+    ) -> Result<(), SpriteError> {
+        let commands = commands
+            .into_iter()
+            .map(|command| Command::new(command.sprite, command.options, false))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.commands.commands.extend(commands);
+        Ok(())
+    }
+
+    pub(crate) fn submit_cached_sprites(
+        &mut self,
+        commands: Vec<(SpriteDrawCommand, Mat4)>,
+    ) -> Result<(), SpriteError> {
+        let commands = commands
+            .into_iter()
+            .map(|(command, model)| {
+                let mut command = Command::new(command.sprite, command.options, false)?;
+                command.cached_model = Some(model);
+                Ok(command)
+            })
+            .collect::<Result<Vec<_>, SpriteError>>()?;
+        self.commands.commands.extend(commands);
+        Ok(())
+    }
+
+    /// Enables or disables Y sorting for a layer in both coordinate spaces.
+    pub fn set_y_sort(&mut self, layer: i32, enabled: bool) {
+        if enabled {
+            self.commands.y_sorted_layers.insert(layer);
+        } else {
+            self.commands.y_sorted_layers.remove(&layer);
+        }
+    }
+
+    /// Queues a solid-color rectangle, rotated around its center.
+    pub fn draw_filled_rectangle(
+        &mut self,
+        rectangle: Rectangle,
+        color: [f32; 4],
+        options: DrawOptions,
+    ) -> Result<(), GraphicsError> {
+        let command = primitive_command(rectangle, color, options)?;
+        self.commands.commands.push(command);
+        Ok(())
+    }
+
+    /// Queues an outline inside the rectangle's bounds.
+    pub fn draw_rectangle_outline(
+        &mut self,
+        rectangle: Rectangle,
+        thickness: f32,
+        color: [f32; 4],
+        options: DrawOptions,
+    ) -> Result<(), GraphicsError> {
+        if !thickness.is_finite() || thickness <= 0.0 {
+            return Err(GraphicsError::InvalidPrimitive);
+        }
+        // Validate the entire rectangle before generating the four sides.
+        let outline_y = primitive_command(rectangle, color, options)?.sort_y();
+        let [w, h] = rectangle.size;
+        if thickness * 2.0 >= w.min(h) {
+            return self.draw_filled_rectangle(rectangle, color, options);
+        }
+        let (sin, cos) = rectangle.rotation.sin_cos();
+        let side = |offset: [f32; 2], size| Rectangle {
+            position: [
+                rectangle.position[0] + cos * offset[0] - sin * offset[1],
+                rectangle.position[1] + sin * offset[0] + cos * offset[1],
+            ],
+            size,
+            rotation: rectangle.rotation,
+        };
+        let half_x = (w - thickness) * 0.5;
+        let half_y = (h - thickness) * 0.5;
+        let sides = [
+            side([0.0, -half_y], [w, thickness]),
+            side([0.0, half_y], [w, thickness]),
+            side([-half_x, 0.0], [thickness, h - 2.0 * thickness]),
+            side([half_x, 0.0], [thickness, h - 2.0 * thickness]),
+        ];
+        let commands = sides
+            .into_iter()
+            .map(|side| -> Result<_, GraphicsError> {
+                let mut command = primitive_command(side, color, options)?;
+                command.sort_y_override = Some(outline_y);
+                Ok(command)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        self.commands.commands.extend(commands);
+        Ok(())
+    }
+
+    /// Queues a thick line between two points, with flat ends.
+    pub fn draw_line(
+        &mut self,
+        from: [f32; 2],
+        to: [f32; 2],
+        thickness: f32,
+        color: [f32; 4],
+        options: DrawOptions,
+    ) -> Result<(), GraphicsError> {
+        let delta = glam::Vec2::from_array(to) - glam::Vec2::from_array(from);
+        let length = delta.length();
+        let center = glam::Vec2::from_array(from) * 0.5 + glam::Vec2::from_array(to) * 0.5;
+        self.draw_filled_rectangle(
+            Rectangle {
+                position: center.to_array(),
+                size: [length, thickness],
+                rotation: delta.y.atan2(delta.x),
+            },
+            color,
+            options,
+        )
+    }
+
+    /// Enables camera and virtual-resolution rendering for this frame.
+    ///
+    /// Without a camera, existing normalized-device-coordinate rendering is unchanged.
+    pub fn set_camera(&mut self, camera: Camera2d) {
+        self.camera = Some(camera);
+    }
+
+    /// Camera used by this scene, if one has been set.
+    pub fn camera(&self) -> Option<&Camera2d> {
+        self.camera.as_ref()
+    }
+}
+
+fn primitive_command(
+    rectangle: Rectangle,
+    color: [f32; 4],
+    options: DrawOptions,
+) -> Result<Command, GraphicsError> {
+    use std::sync::OnceLock;
+    static WHITE: OnceLock<crate::Texture> = OnceLock::new();
+    let texture = WHITE.get_or_init(|| crate::Texture {
+        data: Arc::new(crate::sprite::TextureData {
+            size: [1, 1],
+            pixels: vec![255; 4],
+        }),
+    });
+    let mut sprite = Sprite::new(texture.clone());
+    sprite.position = rectangle.position;
+    sprite.size = rectangle.size;
+    sprite.rotation = rectangle.rotation;
+    sprite.tint = [color[0], color[1], color[2]];
+    sprite.opacity = color[3];
+    Command::new(sprite, options, true).map_err(|_| GraphicsError::InvalidPrimitive)
 }
 
 // repr(C) gives the fields a predictable memory layout. Pod guarantees that
@@ -176,6 +375,61 @@ impl Transform {
     }
 }
 
+fn triangle_transform(camera: Option<&Camera2d>) -> Mat4 {
+    match camera {
+        Some(camera) => {
+            let [width, height] = camera.resolution();
+            // Convert the triangle's normalized coordinates into world units
+            // before applying the camera, so it moves and zooms with the world.
+            camera.view_projection()
+                * Mat4::from_scale(glam::Vec3::new(
+                    width as f32 * 0.5,
+                    height as f32 * 0.5,
+                    1.0,
+                ))
+        }
+        None => Mat4::IDENTITY,
+    }
+}
+
+type PlannedDraw<'a> = (&'a Sprite, Mat4, Option<Mat4>);
+
+fn plan_draws(scene: &RenderScene) -> (Vec<PlannedDraw<'_>>, usize, usize) {
+    let view_projection = scene
+        .camera
+        .as_ref()
+        .map_or(Mat4::IDENTITY, Camera2d::view_projection);
+    let screen_projection = commands::screen_projection(scene.camera.as_ref());
+    let mut draws = Vec::new();
+    let mut rendered_sprites = 0;
+    let mut culled_sprites = 0;
+    for command in scene.commands.ordered() {
+        if command.options.space == RenderSpace::World
+            && let Some(camera) = &scene.camera
+            && !commands::visible_with_model(
+                command
+                    .cached_model
+                    .unwrap_or_else(|| Mat4::from_cols_array_2d(&command.sprite.matrix())),
+                camera,
+            )
+        {
+            if !command.primitive {
+                culled_sprites += 1;
+            }
+            continue;
+        }
+        if !command.primitive {
+            rendered_sprites += 1;
+        }
+        let projection = match command.options.space {
+            RenderSpace::World => view_projection,
+            RenderSpace::Screen => screen_projection,
+        };
+        draws.push((&command.sprite, projection, command.cached_model));
+    }
+    (draws, rendered_sprites, culled_sprites)
+}
+
 // Keep the window alive for the lifetime of the surface. Arc is shared
 // ownership: both the platform and wgpu hold a reference to the same window.
 pub(crate) struct Graphics {
@@ -189,9 +443,11 @@ pub(crate) struct Graphics {
     rectangle_vertices: wgpu::Buffer,
     rectangle_indices: wgpu::Buffer,
     triangle_bind_group: wgpu::BindGroup,
+    triangle_uniform: wgpu::Buffer,
     rectangle_bind_group: wgpu::BindGroup,
     rectangle_uniform: wgpu::Buffer,
     sprites: SpriteRenderer,
+    pixel: Option<PixelRenderer>,
 }
 
 impl Graphics {
@@ -311,9 +567,11 @@ impl Graphics {
             rectangle_vertices,
             rectangle_indices,
             triangle_bind_group,
+            triangle_uniform,
             rectangle_bind_group,
             rectangle_uniform,
             sprites,
+            pixel: None,
         };
         graphics.resize(size);
         Ok(graphics)
@@ -328,11 +586,15 @@ impl Graphics {
         }
     }
 
-    pub(crate) fn render(&mut self, scene: &RenderScene) -> Result<(), GraphicsError> {
+    pub(crate) fn render(
+        &mut self,
+        scene: &RenderScene,
+    ) -> Result<Option<RenderStats>, GraphicsError> {
         if !has_area(self.size) {
-            return Ok(());
+            return Ok(None);
         }
 
+        let started = std::time::Instant::now();
         let frame = match self.surface.get_current_texture() {
             Ok(frame) => frame,
             Err(error) => {
@@ -344,21 +606,55 @@ impl Graphics {
                     SurfaceErrorAction::Retry => log::warn!("Skipping graphics frame: {error}"),
                     SurfaceErrorAction::Fail => return Err(error.into()),
                 }
-                return Ok(());
+                return Ok(None);
             }
         };
         let suboptimal = frame.suboptimal;
+        if let Some(camera) = &scene.camera
+            && self
+                .pixel
+                .as_ref()
+                .is_none_or(|pixel| pixel.resolution != camera.resolution())
+        {
+            self.pixel = Some(PixelRenderer::new(
+                &self.device,
+                self.config.format,
+                camera.resolution(),
+            )?);
+        }
+        let view_projection = scene
+            .camera
+            .as_ref()
+            .map_or(Mat4::IDENTITY, Camera2d::view_projection);
+        let (draws, rendered_sprites, culled_sprites) = plan_draws(scene);
         self.sprites
-            .prepare(&self.device, &self.queue, &scene.sprites)?;
+            .prepare_draws(&self.device, &self.queue, &draws)?;
+        if scene.triangle {
+            self.queue.write_buffer(
+                &self.triangle_uniform,
+                0,
+                bytemuck::bytes_of(&Transform {
+                    matrix: triangle_transform(scene.camera.as_ref()).to_cols_array_2d(),
+                }),
+            );
+        }
         if let Some(rectangle) = scene.rectangle {
             // Queue writes are applied before the following submission.
             self.queue.write_buffer(
                 &self.rectangle_uniform,
                 0,
-                bytemuck::bytes_of(&Transform::rectangle(rectangle)),
+                bytemuck::bytes_of(&Transform {
+                    matrix: (view_projection
+                        * Mat4::from_cols_array_2d(&Transform::rectangle(rectangle).matrix))
+                    .to_cols_array_2d(),
+                }),
             );
         }
         let view = frame.texture.create_view(&Default::default());
+        let world_view = match (&scene.camera, &self.pixel) {
+            (Some(_), Some(pixel)) => &pixel.view,
+            _ => &view,
+        };
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -370,7 +666,7 @@ impl Graphics {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("geometry pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: world_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
@@ -398,14 +694,27 @@ impl Graphics {
                 pass.set_index_buffer(self.rectangle_indices.slice(..), wgpu::IndexFormat::Uint16);
                 pass.draw_indexed(0..RECTANGLE_INDICES.len() as u32, 0, 0..1);
             }
-            self.sprites.draw(&mut pass, &scene.sprites);
+            self.sprites.draw(&mut pass);
+        }
+        if let (Some(camera), Some(pixel)) = (&scene.camera, &self.pixel)
+            && let Some(viewport) = camera.viewport([self.size.width, self.size.height])
+        {
+            pixel.present(&mut encoder, &view, viewport);
         }
         self.queue.submit(Some(encoder.finish()));
         frame.present();
         if suboptimal {
             self.resize(self.size);
         }
-        Ok(())
+        Ok(Some(RenderStats {
+            draw_calls: usize::from(scene.triangle)
+                + usize::from(scene.rectangle.is_some())
+                + self.sprites.draw_calls()
+                + usize::from(scene.camera.is_some()),
+            rendered_sprites,
+            culled_sprites,
+            cpu_time: started.elapsed(),
+        }))
     }
 }
 
@@ -431,6 +740,184 @@ fn surface_error_action(error: &wgpu::SurfaceError) -> SurfaceErrorAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_rectangle(x: f32, y: f32) -> Rectangle {
+        Rectangle {
+            position: [x, y],
+            size: [10.0, 10.0],
+            rotation: 0.0,
+        }
+    }
+
+    #[test]
+    fn commands_are_stable_and_y_sort_is_opt_in_per_layer() {
+        let mut scene = RenderScene::default();
+        let add = |scene: &mut RenderScene, x, y, layer, space| {
+            scene
+                .draw_filled_rectangle(
+                    test_rectangle(x, y),
+                    [1.0; 4],
+                    DrawOptions {
+                        layer,
+                        space,
+                        sort_origin: None,
+                    },
+                )
+                .unwrap();
+        };
+        add(&mut scene, 1.0, 0.0, 0, RenderSpace::World);
+        add(&mut scene, 2.0, 5.0, 0, RenderSpace::World);
+        add(&mut scene, 3.0, 5.0, 0, RenderSpace::World);
+        add(&mut scene, 4.0, 100.0, -1, RenderSpace::Screen);
+        add(&mut scene, 5.0, 100.0, -1, RenderSpace::World);
+        let positions = |scene: &RenderScene| {
+            scene
+                .commands
+                .ordered()
+                .iter()
+                .map(|command| command.sprite.position[0])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(positions(&scene), vec![5.0, 1.0, 2.0, 3.0, 4.0]);
+        scene.set_y_sort(0, true);
+        assert_eq!(positions(&scene), vec![5.0, 2.0, 3.0, 1.0, 4.0]);
+        scene.set_y_sort(0, false);
+        assert_eq!(positions(&scene), vec![5.0, 1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn sorting_origin_and_rotated_visibility_use_sprite_geometry() {
+        let camera = Camera2d::new([100, 100]).unwrap();
+        let mut command = primitive_command(
+            test_rectangle(55.0, 0.0),
+            [1.0; 4],
+            DrawOptions {
+                sort_origin: Some([0.0, 0.0]),
+                ..DrawOptions::default()
+            },
+        )
+        .unwrap();
+        command.sprite.rotation = std::f32::consts::FRAC_PI_2;
+        assert!((command.sort_y() + 5.0).abs() < 0.0001);
+        assert!(commands::visible(&command.sprite, &camera));
+        command.sprite.position[0] = 56.0;
+        assert!(!commands::visible(&command.sprite, &camera));
+        let (min, max) = camera.visibility_bounds();
+        assert_eq!(min, crate::Vec2::splat(-50.0));
+        assert_eq!(max, crate::Vec2::splat(50.0));
+    }
+
+    #[test]
+    fn sprite_sort_origin_changes_order_without_changing_its_pivot() {
+        let mut scene = RenderScene::default();
+        let mut first =
+            primitive_command(test_rectangle(1.0, 5.0), [1.0; 4], DrawOptions::default())
+                .unwrap()
+                .sprite;
+        first.size = [2.0, 10.0];
+        let mut second = first.clone();
+        second.position = [2.0, 4.0];
+        scene
+            .submit_sprite(SpriteDrawCommand {
+                sprite: first.clone(),
+                options: DrawOptions {
+                    sort_origin: Some([0.5, 0.0]),
+                    ..DrawOptions::default()
+                },
+            })
+            .unwrap();
+        scene
+            .submit_sprite(SpriteDrawCommand {
+                sprite: second,
+                options: DrawOptions::default(),
+            })
+            .unwrap();
+        scene.set_y_sort(0, true);
+        let ordered = scene.commands.ordered();
+        assert_eq!(ordered[0].sprite.position[0], 2.0);
+        assert_eq!(ordered[1].sprite, first);
+    }
+
+    #[test]
+    fn primitives_are_validated_atomically_and_outlines_share_a_sort_key() {
+        let mut scene = RenderScene::default();
+        let options = DrawOptions::default();
+        scene
+            .draw_line([0.0, 0.0], [3.0, 4.0], 2.0, [1.0; 4], options)
+            .unwrap();
+        let line = &scene.commands.commands[0].sprite;
+        assert_eq!(line.position, [1.5, 2.0]);
+        assert_eq!(line.size, [5.0, 2.0]);
+        assert!(
+            scene
+                .draw_line([0.0; 2], [0.0; 2], 1.0, [1.0; 4], options)
+                .is_err()
+        );
+        assert!(
+            scene
+                .draw_filled_rectangle(test_rectangle(0.0, 0.0), [1.1; 4], options)
+                .is_err()
+        );
+        assert_eq!(scene.commands.commands.len(), 1);
+        scene
+            .draw_rectangle_outline(test_rectangle(0.0, 2.0), 1.0, [1.0; 4], options)
+            .unwrap();
+        assert_eq!(scene.commands.commands.len(), 5);
+        assert!(
+            scene.commands.commands[1..]
+                .iter()
+                .all(|command| command.sort_y() == 2.0)
+        );
+    }
+
+    #[test]
+    fn screen_coordinates_use_virtual_pixels_and_ignore_camera_position() {
+        let mut camera = Camera2d::new([320, 180]).unwrap();
+        camera.set_position(crate::Vec2::new(50.0, 20.0)).unwrap();
+        camera.set_zoom(2.0).unwrap();
+        let projection = commands::screen_projection(Some(&camera));
+        assert_eq!(
+            projection.transform_point3(glam::Vec3::ZERO).truncate(),
+            crate::Vec2::splat(-1.0)
+        );
+        assert_eq!(
+            projection
+                .transform_point3(glam::Vec3::new(320.0, 180.0, 0.0))
+                .truncate(),
+            crate::Vec2::ONE
+        );
+    }
+
+    #[test]
+    fn triangle_keeps_its_size_and_position_then_moves_with_camera() {
+        let vertex = glam::Vec3::new(TRIANGLE[0].position[0], TRIANGLE[0].position[1], 0.0);
+        assert_eq!(triangle_transform(None).transform_point3(vertex), vertex);
+
+        let mut camera = Camera2d::new([320, 180]).unwrap();
+        let initial = triangle_transform(Some(&camera)).transform_point3(vertex);
+        assert!((initial - vertex).abs().max_element() < 0.00001);
+
+        camera.set_position(crate::Vec2::new(16.0, 9.0)).unwrap();
+        camera.set_zoom(2.0).unwrap();
+        let moved = triangle_transform(Some(&camera)).transform_point3(vertex);
+        assert!((moved.x - (-1.9)).abs() < 0.00001);
+        assert!((moved.y - (-1.2)).abs() < 0.00001);
+    }
+
+    #[test]
+    fn camera_projection_moves_and_scales_rectangle_in_world_units() {
+        let mut camera = Camera2d::new([100, 50]).unwrap();
+        camera.set_position(crate::Vec2::new(10.0, 5.0)).unwrap();
+        let rectangle = Rectangle {
+            position: [20.0, 15.0],
+            size: [10.0, 10.0],
+            rotation: 0.0,
+        };
+        let model = Mat4::from_cols_array_2d(&Transform::rectangle(rectangle).matrix);
+        let center = (camera.view_projection() * model).transform_point3(glam::Vec3::ZERO);
+        assert!((center.x - 0.2).abs() < 0.00001);
+        assert!((center.y - 0.4).abs() < 0.00001);
+    }
 
     #[test]
     fn rectangle_transform_scales_then_rotates_about_center_and_translates() {
