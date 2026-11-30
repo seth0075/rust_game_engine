@@ -3,7 +3,7 @@
 A minimal starting point for a game engine. The Cargo workspace contains:
 
 - `crates/engine`: the `rust_game_engine` library and its configuration.
-- `crates/gameplay`: reusable gameplay systems (items, inventory) built on the engine.
+- `crates/gameplay`: reusable gameplay systems (items, inventory, interaction, world objects) built on the engine.
 - `crates/sandbox`: an executable that depends on the engine library.
 - `assets`: a shared place for future game assets.
 
@@ -1005,6 +1005,80 @@ Also in `crates/gameplay` (`InventoryPlugin`, which requires `ItemsPlugin`).
   `Equipment` and `EquipmentInventory` are separate mechanisms; held and worn
   visuals are plain child sprites; the UI refreshes one frame late; the
   sandbox window was not run.
+
+## World interaction
+
+Also in `crates/gameplay` (`InteractionPlugin`; the hotbar requirements need
+`ItemsPlugin` and `InventoryPlugin`).
+
+- **Targeting**: an `Interactable` component has a box, a range, a priority and
+  one or more `InteractionOption`s. An `Interactor` (the actor) targets either
+  the tile it faces (`TargetMode::Facing`, via `facing_tile`) or the object
+  under the cursor (`TargetMode::Cursor`, from the `InteractionCursor`
+  resource). Highest priority wins, then the nearest. The result is stored in
+  the actor's `InteractionTarget` as `Ready` or `Denied(reason)`.
+- **Range and sight**: `range` is measured to the nearest point of the box.
+  Line of sight uses `SightBlockers` (closures, e.g. for a tilemap) and a
+  collision raycast against `InteractionConfig::blocking_layers`.
+- **Execution**: the interact key (`R` by default) or, in cursor mode, a left
+  click sends an `InteractionRequest`. Requests are validated by
+  `check_interaction` (range, sight, cooldown, busy, held-item requirement).
+  The first option whose `Requirement` is met is used, which gives
+  context-sensitive actions. Results arrive as `InteractionEvent`s (`Started`,
+  `Performed`, `Interrupted`, `Denied`); game code reacts to `Performed` by
+  action name. Options can be `timed` (with `interaction_progress`),
+  interruptible by moving or an `InteractionCancel`, and an `Interactable` can
+  have a cooldown.
+- **Feedback**: `InteractionFeedback` tints the target's sprite (yellow if
+  ready, red if not) and shows a prompt label such as `[R] Pick flower`, the
+  denial reason, or progress for timed actions. An option can name an
+  animation (sent as `InteractionAnimation` and played on the actor's
+  `CompositeAnimator` if it has that state) and a sound (`InteractionSound`).
+- **Sandbox**: in camera mode with the player enabled, `R` interacts and `Q`
+  switches facing/cursor targeting. A flower below the player gives a flower
+  (3 s cooldown), the gem on the right is a timed "chest" that opens the
+  inventory, and the gem on the left needs the hoe held.
+- **Limits**: there is no audio backend, so sounds are events only; the prompt
+  and highlight follow the first `Interactor` only; cooldown is per
+  interactable; line of sight does not know about tilemaps unless you add a
+  `SightBlockers` closure, and the actor and target should not sit on blocking
+  layers; the collision world updates on the fixed step; the sandbox window
+  was not run.
+
+## World objects and placement
+
+Lives in `crates/gameplay` (`world_objects` module, `WorldObjectsPlugin`,
+added after the items, inventory and interaction plugins).
+
+- **Definitions**: an `ObjectDefinition` (built in code) has an id, a prefab
+  or sprite, an optional item that places it, a footprint, collision,
+  interactions, states and transitions, health, a drop table, allowed terrain
+  and whether it is rotatable or persistent. They go in an `ObjectRegistry`,
+  which validates them.
+- **Placing**: `check_placement` tests bounds, occupancy and terrain using the
+  `ObjectGrid` resource; `place_object` spawns the entity (collider,
+  `Interactable`, health). The origin is the bottom-left tile; rotation swaps
+  width and height. `place_from_hotbar` places the selected item's object and
+  takes one item, undoing the placement if that fails.
+- **Modifying**: `remove_object` (returns the item as a pickup),
+  `relocate_object`, `damage_object` (rolls the drop table with `ObjectRng`),
+  and `trigger_object` for state transitions. Events: `ObjectPlaced`,
+  `ObjectRemoved`, `ObjectMoved`, `ObjectDamaged`, `ObjectDestroyed`,
+  `ObjectStateChanged`. `save_objects` / `restore_objects` snapshot them.
+- **Interactions**: a performed interaction on an object with the action
+  `hit` deals 1 damage, `remove` removes it, and any other name fires the
+  transition with that trigger.
+- **Pickups**: `spawn_pickup` drops an item on the ground; a `Collector`
+  within its radius collects it into the backpack. A full inventory leaves
+  the rest and sends `PickupBlocked` once.
+- **Sandbox**: left click places the selected flower pot (`Tab` rotates,
+  `Delete` removes the object under the cursor, returning the item), with a
+  green/red ghost preview. A rock above the player breaks after three `hit`
+  interactions and drops gems.
+- **Limits**: objects are defined in code, not TOML; rotation changes only the
+  footprint, not the sprite; pickups use distance rather than collision
+  events; the only pickup notification is the event; the sandbox window was
+  not run.
 
 ## Game objects and transforms
 

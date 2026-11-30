@@ -62,6 +62,8 @@ struct Sandbox {
     inventory_panels: Vec<gameplay::PanelId>,
     inventory_mode: bool,
     item_cursor: EventCursor<gameplay::ItemEffectApplied>,
+    // Interaction demo: R interacts, Q switches facing/cursor targeting.
+    interaction_cursor: EventCursor<gameplay::InteractionEvent>,
 }
 
 // Everything specific to this sandbox lives in a plugin, so the engine
@@ -252,6 +254,29 @@ impl Sandbox {
         items.load_file(asset_root.join("items.toml"))?;
         builder.add_plugin(gameplay::ItemsPlugin::new(items))?;
         builder.add_plugin(gameplay::InventoryPlugin)?;
+        builder.add_plugin(gameplay::InteractionPlugin)?;
+        let mut object_defs = gameplay::ObjectRegistry::new();
+        // Placed with left click from the hotbar (the flower pot item).
+        object_defs.register(
+            gameplay::ObjectDefinition::new("flower_pot", "Flower pot")
+                .item("furniture.flower_pot")
+                .sprite("sprites.toml", "flower")
+                .solid()
+                .rotatable()
+                .health(2)
+                .persistent(),
+        )?;
+        // Hit it (Interact) three times to break it; it drops a gem.
+        object_defs.register(
+            gameplay::ObjectDefinition::new("rock", "Rock")
+                .sprite("sprites.toml", "gem")
+                .solid()
+                .health(3)
+                .drop(gameplay::ObjectDrop::new("resource.gem", 1, 2))
+                .interaction(gameplay::InteractionOption::new("hit", "Smash"))
+                .persistent(),
+        )?;
+        builder.add_plugin(gameplay::WorldObjectsPlugin::new(object_defs))?;
         let mut game = builder.build();
         // The controls screen should list only the player's bindings.
         game.world().resource_mut::<MenuConfig>()?.controls_contexts = vec![PLAYER_CONTEXT.into()];
@@ -375,6 +400,7 @@ impl Sandbox {
             (panel, (button, dialog.root))
         };
         let inventory_panels = Self::build_inventory_demo(&mut game, player, font, asset_root)?;
+        Self::build_interaction_demo(&mut game, player, font, atlas)?;
         Ok(Self {
             rectangle: Rectangle {
                 position: [0.5, 0.0],
@@ -409,6 +435,7 @@ impl Sandbox {
             inventory_panels,
             inventory_mode: false,
             item_cursor: EventCursor::new(),
+            interaction_cursor: EventCursor::new(),
             collision_mode: false,
         })
     }
@@ -568,6 +595,119 @@ impl Sandbox {
         Ok(())
     }
 
+    // Puts three interactables near the player and a highlight/prompt
+    // label on screen. They are persistent so scene switches keep them.
+    fn build_interaction_demo(
+        game: &mut Game,
+        player: Entity,
+        font: FontId,
+        atlas: &Atlas,
+    ) -> Result<(), Box<dyn Error>> {
+        let world = game.world_mut();
+        world.insert(player, gameplay::Interactor::new())?;
+        world.insert(player, gameplay::Placer::default())?;
+        world.insert(player, gameplay::Collector::new(14.0))?;
+        gameplay::place_object(world, "rock", GridCoord::new(2, -5), 0)?;
+        let things = [
+            (
+                "flower",
+                Vec2::new(0.0, -42.0),
+                gameplay::Interactable::new(Vec2::splat(12.0))
+                    .cooldown(Duration::from_secs(3))
+                    .option(gameplay::InteractionOption::new("pick", "Pick flower")),
+            ),
+            (
+                "gem",
+                Vec2::new(18.0, -30.0),
+                gameplay::Interactable::new(Vec2::splat(12.0)).option(
+                    gameplay::InteractionOption::new("open_chest", "Open chest")
+                        .timed(Duration::from_millis(800))
+                        .animation("wave")
+                        .sound("chest_creak"),
+                ),
+            ),
+            (
+                "gem",
+                Vec2::new(-18.0, -30.0),
+                gameplay::Interactable::new(Vec2::splat(12.0))
+                    .option(
+                        gameplay::InteractionOption::new("dig", "Dig")
+                            .requires(gameplay::Requirement::HeldItem("tool.hoe".into())),
+                    )
+                    .priority(1),
+            ),
+        ];
+        for (region, position, interactable) in things {
+            let entity = world.spawn_object(Transform2d {
+                position,
+                ..Transform2d::default()
+            })?;
+            let mut sprite = Sprite::new(atlas.texture().clone());
+            sprite.region = atlas.region(region)?;
+            sprite.size = [12.0, 12.0];
+            world.set_sprite(entity, sprite)?;
+            world.set_layer(entity, 3)?;
+            world.insert(entity, interactable)?;
+            world.mark_persistent(entity)?;
+        }
+        let feedback = gameplay::InteractionFeedback::new().with_prompt(world, font, 8.0)?;
+        world.insert_resource(feedback);
+        Ok(())
+    }
+
+    // Q switches between "the tile in front" and "what the mouse is over".
+    fn toggle_interaction_mode(&mut self) -> ApplicationResult {
+        let player = self.player;
+        let world = self.game.world_mut();
+        if let Some(interactor) = world.get_mut::<gameplay::Interactor>(player) {
+            interactor.mode = match interactor.mode {
+                gameplay::TargetMode::Facing => gameplay::TargetMode::Cursor,
+                gameplay::TargetMode::Cursor => gameplay::TargetMode::Facing,
+            };
+            log::info!("Interaction targeting: {:?}", interactor.mode);
+        }
+        Ok(())
+    }
+
+    // Reacts to finished interactions by action name; the gameplay crate
+    // only reports them.
+    fn handle_interactions(&mut self) -> ApplicationResult {
+        let events: Vec<gameplay::InteractionEvent> = self
+            .game
+            .world()
+            .events::<gameplay::InteractionEvent>()?
+            .read(&mut self.interaction_cursor)
+            .cloned()
+            .collect();
+        for event in events {
+            match event.kind {
+                gameplay::InteractionEventKind::Performed => {
+                    log::info!("Interaction performed: {}", event.action);
+                    match event.action.as_str() {
+                        "pick" => {
+                            let backpack = gameplay::InventoryRef::backpack(self.player);
+                            let world = self.game.world_mut();
+                            gameplay::with_registry(world, |world, registry| {
+                                let stack = registry.create_stack("food.healing_flower", 1)?;
+                                gameplay::with_inventory(world, backpack, |inventory| {
+                                    inventory.add(registry, stack)
+                                })??;
+                                Ok::<_, gameplay::InventoryError>(())
+                            })??;
+                        }
+                        "open_chest" if !self.inventory_mode => self.toggle_inventory()?,
+                        _ => {}
+                    }
+                }
+                gameplay::InteractionEventKind::Denied(reason) => {
+                    log::info!("Cannot interact: {}", reason.message());
+                }
+                other => log::info!("Interaction {}: {other:?}", event.action),
+            }
+        }
+        Ok(())
+    }
+
     // Uses the hotbar's active item and logs the effects it reported.
     fn use_flower(&mut self) -> ApplicationResult {
         let player = self.player;
@@ -601,8 +741,22 @@ impl Sandbox {
         if !(self.camera_mode && (self.player_enabled || self.ui_mode || self.menu_mode)) {
             return Ok(false);
         }
+        // The interaction cursor is the mouse position in world space.
+        let cursor = self
+            .camera
+            .mouse_world_position(input, input.window_size())
+            .ok()
+            .flatten();
+        self.game
+            .world()
+            .resource_mut::<gameplay::InteractionCursor>()?
+            .0 = cursor;
+        if input.key_pressed(KeyCode::KeyQ) {
+            self.toggle_interaction_mode()?;
+        }
         // Lending the input too lets the UI system read the mouse.
         self.game.run_frame(time, input)?;
+        self.handle_interactions()?;
         // Open the dialog when the demo button is pressed.
         let pressed: Vec<WidgetEvent> = self
             .game
