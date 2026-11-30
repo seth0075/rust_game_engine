@@ -777,6 +777,173 @@ The sandbox's own wiring now lives in a `SandboxPlugin` inside the sandbox
 crate. Press `C`, then `B`, then `N` to fade between the `meadow` and `cave`
 scenes (`assets\scenes`); the player, hat layer and trigger zone persist.
 
+## Text rendering
+
+`Fonts` (a world resource added by `TextPlugin`, part of `DefaultPlugins`) loads
+fonts, lays text out, and draws it as textured sprites from a shared glyph atlas.
+
+- **Fonts**: `Fonts::load(path)` reads TTF/OTF files (via `fontdue`) or a
+  bitmap-font `.toml` (`image`, `cell_width`, `cell_height`, `characters`,
+  `baseline`, `spacing`, `[kerning]`). Bitmap fonts scale by whole multiples of
+  their cell height so pixel art stays sharp. `assets\fonts` bundles Press
+  Start 2P (SIL OFL, license included).
+- **Atlas**: glyphs are rasterized once per (font, glyph id, size), packed
+  into a shelf-packed atlas texture that starts at 256x256 and doubles up to
+  4096. The renderer uploads it lazily like any other texture.
+- **Shaping and bidi**: vector fonts are shaped with `rustybuzz` (HarfBuzz), so
+  ligatures, contextual forms (joined Arabic) and mark positioning work. The
+  Unicode bidirectional algorithm (`unicode-bidi`) reorders mixed
+  left-to-right/right-to-left lines. Runs are split by font, size, color,
+  direction and script. `assets\fonts` also bundles Noto Sans Arabic (OFL) for
+  tests and the demo; add it to `TextStyle::fonts` as a fallback.
+- **Asset manager**: `Fonts::load_asset(&mut assets, "fonts/x.ttf")` loads
+  through `AssetManager` (`FontLoader`), so fonts are shared, bitmap-font
+  images are tracked as dependencies, and `font_system` applies hot reloads
+  (swapping the font and clearing the atlas).
+- **ECS**: the `Text` component (`content`, `style`, `layout`, `offset`,
+  `space`, optional `rich`) draws at its entity's position, honoring
+  `Visibility`, `RenderLayer` and parents; `Game` calls `World::draw_text`
+  every frame.
+- **Layout**: `TextLayoutOptions { max_width, align }` gives word wrapping and
+  left/center/right alignment; `\n` breaks lines; kerning and letter spacing
+  are applied; `Fonts::measure` returns the size without drawing.
+- **Styling**: `TextStyle` sets size, color, shadow, outline, letter/line
+  spacing, `crisp()` (hard-edged pixel glyphs) and fallback fonts.
+- **Rich text**: `draw_rich_text` understands `[color=#rrggbb|name]`,
+  `[size=N]`, their closing tags, and `[[` for a literal bracket.
+- **Limits**: alignment is physical (left/center/right), not start/end;
+  letter spacing can disturb joined scripts; a size or color change splits a
+  shaping run, so joining does not continue across it; very long words wrapped
+  mid-word can split a ligature; layout is not cached between frames.
+
+In the sandbox press `C`, then `Y` to show the text demo.
+
+## UI framework
+
+The `ui` module is a retained tree of nodes, held by the `Ui` resource
+(added by `UiPlugin`, part of `DefaultPlugins`). `Ui::add(parent, node)`
+returns a generational `UiId`; removing a node removes its subtree.
+
+- **Coordinates**: UI space is virtual screen pixels, origin top-left, y down,
+  matching the scene camera's resolution. `UiScaling::Fixed(n)` or
+  `UiScaling::Reference { size }` (fit scaling) scales it for different
+  resolutions. Drawing needs a scene camera.
+- **Nodes** (`UiNode`, built with `with_*` methods): placement, width/height
+  (`Fixed`, `Percent`, `Auto`, `Fill(weight)`), min/max size, margin, padding,
+  layout, background, border, text or image content, `visible`, `z`
+  (paint order among siblings) and `clip_children`.
+- **Layout**: `Free` (absolute positions and anchors; stretching anchors fill
+  the parent between two anchor lines), `Horizontal`/`Vertical` stacks
+  (spacing, cross-axis alignment, `Fill` shares leftover space by weight)
+  and `Grid` (a column count; columns fit their widest cell). `Auto` sizes
+  fit the children or content.
+- **Events**: `ui_system` turns the mouse and keyboard into `UiEvent`s
+  (enter/leave, down/up, click, double-click, right-click, focus, key, and
+  pointer-move for a capturing node), sent through the world's event queue.
+  Each event goes to the target and then up its ancestors; a node's
+  `UiInputMode` is `Ignore` (never hit), `Block` (receives, stops
+  propagation) or `Bubble` (receives, passes on). `capture_on_press` or
+  `Ui::capture_pointer` routes the pointer to one node while dragging.
+  Tab / Shift+Tab move focus between `focusable` nodes; Enter and Space
+  click the focused one.
+- **Consumed input**: when the pointer is over a hittable node, or the
+  keyboard is focused on a node, `Input` hides mouse/keyboard buttons, actions
+  and axes from game code for that frame (`Input::pointer_blocked`). The
+  low-level `mouse_*`/`key_*` calls are not filtered.
+- **Limits**: clipping is done on the CPU and snaps to whole texels; there are
+  no text-entry/character events; a focused node blocks all game keyboard
+  input until Escape or a click elsewhere; grids have no spans; the layout
+  re-measures subtrees, which is fine for small UIs.
+
+In the sandbox press `C`, then `U` to show a widget gallery.
+
+## UI widgets
+
+Widgets live in `ui/` next to the framework and are built with `Ui::add_*`
+methods. They need a [`Theme`] (`ui.set_theme(Theme::new(font))`); builders
+return `UiError::MissingTheme` otherwise. Widgets report through the
+`WidgetEvent` event (`Pressed`, `Toggled`, `ValueChanged`, `TextChanged`,
+`TextSubmitted`, `TabSelected`, `OptionSelected`, `DialogClosed`,
+`DragStarted`, `DragCancelled`, `Dropped`, `DropRejected`).
+
+- **Basic**: `add_label`, `add_image`, `add_panel`, `add_button`,
+  `add_checkbox`, `add_slider`, `add_progress_bar`, `add_text_input`
+  (typed text comes from `Input::typed_text`; caret, Backspace/Delete,
+  Home/End, Enter submits, optional length limit).
+- **Containers**: `add_scroll_view` (wheel, draggable scrollbar, keyboard
+  focus scrolls into view), `add_tabs`, `add_dialog` (modal: confines focus,
+  swallows clicks, Escape closes), `add_dropdown`, and `set_tooltip`
+  (appears after 500 ms hover).
+- **Styling**: each widget role has a style per state (normal, hover,
+  pressed, focused, disabled) with a background, border, text color and an
+  optional `NineSlice` skin whose corners keep their size. Disable with
+  `set_enabled`. Themes load from TOML with `Theme::from_toml`/`Theme::load`;
+  unknown keys are errors, and a widget table with `normal` derives missing
+  states (disabled is dimmed):
+
+  ```toml
+  font_size = 8.0
+  [button.normal]
+  background = [0.2, 0.3, 0.6, 1.0]
+  [button.hover]
+  background = [0.3, 0.4, 0.8, 1.0]
+  [button.pressed.skin]
+  texture = "button.png"      # loaded once, however often it is named
+  insets = [2.0, 2.0, 2.0, 2.0]
+  ```
+- **Drag and drop**: `make_draggable(node, kind, data)` and
+  `make_drop_target(node, &[kinds])`. A drag starts after 4 px of movement,
+  shows a preview that follows the pointer, and ends in `Dropped` or
+  `DropRejected`; Escape cancels. A short press is still a click.
+- **Navigation**: Tab cycles focus; arrow keys and the gamepad D-pad move
+  focus spatially (arrows reach the game until something is focused);
+  Enter/Space/gamepad South activate, Escape/East cancel. Sliders and tabs
+  keep left/right for themselves.
+- **Limits**: scroll views are vertical only; text input has no selection,
+  clipboard or IME; a focused UI node blocks game keyboard/gamepad input, and
+  the D-pad press that first focuses the UI still reaches the game; dropdown
+  lists are root popups so a dropdown inside a dialog is unsupported; drop
+  validation is by numeric kind; setters such as `set_checked` do not emit
+  events; `restyle` overwrites manual background/border/text color on widget
+  nodes.
+
+## Game menus and UI state
+
+`MenuPlugin` (part of `DefaultPlugins`) adds a screen stack, standard game
+screens, and bindings between game state and widgets.
+
+- **Screens**: `Screens` is a resource. Register a screen with
+  `register(id, ScreenOptions, builder)`, then `push`, `replace`, `pop`,
+  `close`, `toggle` or `clear`. Requests are applied by the `screens` system.
+  Each open screen is a full-size UI root (z = 100 + 10 per level). Modal
+  screens block the pointer and keep keyboard focus inside; Escape closes a
+  closable screen. `ScreenEvent` reports `Opened` and `Closed`.
+- **Pausing and transitions**: `PausePolicy::Pause` pauses `Time` while the
+  screen is open, but never clears a pause the game set itself.
+  `ScreenTransition::Fade` fades with real time, so it works while paused.
+- **Standard screens**: `MAIN_MENU_SCREEN`, `PAUSE_MENU_SCREEN`,
+  `SETTINGS_SCREEN`, `CONTROLS_SCREEN`, `LOADING_SCREEN` (progress from
+  `AssetManager::pending`) and `HUD_SCREEN` (bound to `HudState`).
+  Quit and Main Menu ask for confirmation. The controls screen rebinds keys
+  (Escape cancels; a key taken from another action leaves it unbound).
+  `MenuConfig` sets the title and which input contexts are listed.
+- **Actions**: widgets send `UiAction { source, action, value }` events.
+  The menus handle `menu.*` and `settings.*` themselves and leave
+  `game.new`, `game.resume`, `game.quit`, `game.main_menu` and `game.loaded`
+  for the game. `Settings` is a resource and changes send `SettingsChanged`.
+- **Bindings**: `Bindings::bind(widget, BindTarget, reader)` calls
+  `reader(&World)` every frame and writes to the widget only when the value
+  differs, so idle UI costs no updates (`updates_applied` counts writes).
+  Bindings for removed widgets are dropped automatically.
+- **Templates**: `Templates` holds named builders (`menu_panel`,
+  `labeled_row`, or your own) instantiated with `TemplateArgs`.
+- **Sandbox**: with camera mode on, `J` toggles the menu demo (HUD plus main
+  menu) and `I` toggles the pause menu.
+- **Limits**: controls are keyboard-only (no gamepad or axis rebinding) and
+  nothing is saved to disk; fade is the only transition; screens beneath a
+  modal one stay visible; change detection compares values, not dirty flags;
+  standard screens are built in code, not loaded from files.
+
 ## Game objects and transforms
 
 Game objects are [entities](#entity-component-system) in a `World`; there is no

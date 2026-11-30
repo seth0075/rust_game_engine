@@ -12,7 +12,7 @@ use super::store::{Entry, ErasedStore, State, Store};
 use super::worker::{Completion, Outcome, Runtime, run_loader};
 use super::{
     AnimationLoader, Asset, AssetError, AssetEvent, AssetEventKind, AssetId, AssetLoader,
-    AssetStatus, AtlasLoader, Handle, MapLoader, TextureLoader,
+    AssetStatus, AtlasLoader, FontLoader, Handle, MapLoader, TextureLoader,
 };
 use crate::{AnimationSet, Atlas, Texture};
 
@@ -75,6 +75,7 @@ impl AssetManager {
         manager.register_loader(AtlasLoader);
         manager.register_loader(AnimationLoader);
         manager.register_loader(MapLoader);
+        manager.register_loader(FontLoader);
         manager.set_fallback(Texture::placeholder());
         manager
     }

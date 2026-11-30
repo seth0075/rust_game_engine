@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 
 use super::{AssetError, AssetId};
 use crate::sprite::TextureData;
-use crate::{AnimationSet, Atlas, LoadedMap, SpriteError, Texture};
+use crate::{AnimationSet, Atlas, Font, LoadedMap, SpriteError, TextError, Texture};
 
 /// Marker for types the [`AssetManager`](super::AssetManager) can store.
 ///
@@ -22,6 +22,7 @@ impl Asset for Texture {}
 impl Asset for Atlas {}
 impl Asset for AnimationSet {}
 impl Asset for LoadedMap {}
+impl Asset for Font {}
 
 /// Turns a file into an asset of one type.
 ///
@@ -96,6 +97,15 @@ impl LoadContext {
     pub fn read_to_string(&mut self, path: &Path) -> Result<String, AssetError> {
         self.track(path);
         std::fs::read_to_string(path).map_err(|source| AssetError::Io {
+            path: path.to_owned(),
+            source,
+        })
+    }
+
+    /// Reads a binary file and tracks it as a dependency.
+    pub fn read_bytes(&mut self, path: &Path) -> Result<Vec<u8>, AssetError> {
+        self.track(path);
+        std::fs::read(path).map_err(|source| AssetError::Io {
             path: path.to_owned(),
             source,
         })
@@ -199,6 +209,29 @@ impl AssetLoader for AnimationLoader {
     fn load(&self, ctx: &mut LoadContext) -> Result<AnimationSet, AssetError> {
         let path = ctx.path();
         Ok(AnimationSet::load_with(&path, ctx)?)
+    }
+}
+
+/// Loads TrueType/OpenType fonts, and bitmap fonts described by a `.toml`
+/// file (whose PNG sheet is a dependency, so editing it reloads the font).
+#[derive(Debug, Default)]
+pub struct FontLoader;
+
+impl AssetLoader for FontLoader {
+    type Asset = Font;
+
+    fn load(&self, ctx: &mut LoadContext) -> Result<Font, AssetError> {
+        let path = ctx.path();
+        Font::load_with(&path, &mut |file| {
+            ctx.read_bytes(file).map_err(|error| TextError::Font {
+                name: file.display().to_string(),
+                message: error.to_string(),
+            })
+        })
+        .map_err(|error| AssetError::Data {
+            path: path.clone(),
+            message: error.to_string(),
+        })
     }
 }
 

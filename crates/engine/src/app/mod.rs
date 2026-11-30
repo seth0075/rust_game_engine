@@ -12,8 +12,9 @@ use crate::scene::{
 use crate::{
     Application, ApplicationResult, AssetEvent, AssetLoader, AssetManager, CollisionError,
     CollisionEvent, CollisionWorld, Engine, EngineConfig, EngineResult, EntityAnimationEvent,
-    Input, RenderScene, ResourceError, Schedule, ScheduleError, SystemConfig, Time, World,
-    animation_system, asset_system, collision_system, movement_animation_system,
+    Fonts, Input, RenderScene, ResourceError, Schedule, ScheduleError, SystemConfig, Time, Ui,
+    UiEvent, WidgetEvent, World, animation_system, asset_system, collision_system, font_system,
+    movement_animation_system, ui_system,
 };
 use crate::{DataLoader, Stage};
 
@@ -35,6 +36,9 @@ pub enum BuildError {
     /// A scene or prefab setup step failed.
     #[error(transparent)]
     Scene(#[from] SceneError),
+    /// A menu or screen setup step failed.
+    #[error(transparent)]
+    Menu(#[from] crate::MenuError),
 }
 
 /// A reusable bundle of engine setup.
@@ -268,6 +272,8 @@ impl Application for Game {
         scene: &mut RenderScene,
     ) -> ApplicationResult {
         self.world.draw_sprites(scene)?;
+        self.world.draw_text(scene)?;
+        self.world.draw_ui(scene)?;
         for hook in &mut self.render {
             hook(&self.world, scene)?;
         }
@@ -368,7 +374,67 @@ impl Plugin for AnimationPlugin {
     }
 }
 
-/// Every engine plugin: assets, scenes, collision, and animation.
+/// Adds the [`Fonts`] resource (font collection and glyph atlas) and a system
+/// that applies hot-reloaded font assets. [`Text`] components are drawn by
+/// [`Game`] every frame.
+pub struct TextPlugin;
+
+impl Plugin for TextPlugin {
+    fn name(&self) -> &str {
+        "text"
+    }
+
+    fn build(&self, builder: &mut EngineBuilder) -> Result<(), BuildError> {
+        builder.insert_resource(Fonts::new()).add_system(
+            Phase::Frame,
+            SystemConfig::new("fonts", font_system).stage(Stage::First),
+        )?;
+        Ok(())
+    }
+}
+
+/// Adds the [`Ui`] resource and a system that feeds it input every frame and
+/// publishes [`UiEvent`]s. [`Game`] draws it after the world's sprites and text.
+///
+/// Add it after [`TextPlugin`] so the UI can measure text.
+pub struct UiPlugin;
+
+impl Plugin for UiPlugin {
+    fn name(&self) -> &str {
+        "ui"
+    }
+
+    fn build(&self, builder: &mut EngineBuilder) -> Result<(), BuildError> {
+        builder
+            .insert_resource(Ui::new())
+            .register_event::<UiEvent>()
+            .register_event::<WidgetEvent>()
+            .add_system(
+                Phase::Frame,
+                SystemConfig::new("ui", ui_system)
+                    .stage(Stage::First)
+                    .after("assets"),
+            )?;
+        Ok(())
+    }
+}
+
+/// The menu system: screens, the standard game screens, and UI data bindings.
+///
+/// Requires [`UiPlugin`]; add it after.
+pub struct MenuPlugin;
+
+impl Plugin for MenuPlugin {
+    fn name(&self) -> &str {
+        "menu"
+    }
+
+    fn build(&self, builder: &mut EngineBuilder) -> Result<(), BuildError> {
+        crate::menu::install(builder)
+    }
+}
+
+/// Every engine plugin: assets, scenes, collision, animation, text, UI, and menus.
 pub struct DefaultPlugins {
     /// Collision cell size, in world units.
     pub collision_cell_size: f32,
@@ -386,7 +452,10 @@ impl Plugin for DefaultPlugins {
             .add_plugin(CollisionPlugin {
                 cell_size: self.collision_cell_size,
             })?
-            .add_plugin(AnimationPlugin)?;
+            .add_plugin(AnimationPlugin)?
+            .add_plugin(TextPlugin)?
+            .add_plugin(UiPlugin)?
+            .add_plugin(MenuPlugin)?;
         Ok(())
     }
 }

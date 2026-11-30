@@ -155,6 +155,14 @@ pub struct Input {
     in_fixed: bool,
     consumed_frame: HashMap<InputButton, usize>,
     consumed_fixed: HashMap<InputButton, usize>,
+    window_size: [u32; 2],
+    // Set by the UI each frame so game contexts do not see input the UI used.
+    pointer_blocked: bool,
+    keyboard_blocked: bool,
+    // Characters typed since the last frame (what the keyboard layout
+    // produced, not key codes), and the snapshot for the current frame.
+    pending_text: String,
+    text: String,
 }
 
 impl Input {
@@ -185,6 +193,11 @@ impl Input {
             in_fixed: false,
             consumed_frame: HashMap::new(),
             consumed_fixed: HashMap::new(),
+            window_size: [0, 0],
+            pointer_blocked: false,
+            keyboard_blocked: false,
+            pending_text: String::new(),
+            text: String::new(),
         })
     }
 }
@@ -206,6 +219,17 @@ impl Input {
     /// Whether a physical key was newly pressed in this input snapshot.
     pub fn key_pressed(&self, key: KeyCode) -> bool {
         self.transitions().pressed_keys.contains(&key)
+    }
+
+    /// Every key newly pressed in this input snapshot, in no particular
+    /// order. Useful for "press a key to bind" screens.
+    pub fn pressed_keys(&self) -> impl Iterator<Item = KeyCode> + '_ {
+        self.transitions().pressed_keys.iter().copied()
+    }
+
+    /// The bindings of a context, whether or not it is active.
+    pub fn context_bindings(&self, name: &str) -> Option<&InputContext> {
+        self.config.contexts.get(name)
     }
 
     /// Whether a physical key was released in this input snapshot.
@@ -379,6 +403,15 @@ impl Input {
     }
 
     fn button_visible(&self, button: InputButton, priority: usize) -> bool {
+        match button {
+            InputButton::Mouse(_) if self.pointer_blocked => return false,
+            // A focused UI node also owns the controller, so menus do not
+            // move the character.
+            InputButton::Key(_) | InputButton::Gamepad { .. } if self.keyboard_blocked => {
+                return false;
+            }
+            _ => {}
+        }
         let consumed = if self.in_fixed {
             &self.consumed_fixed
         } else {
@@ -523,7 +556,12 @@ impl Input {
 
     pub(crate) fn begin_frame(&mut self, paused: bool) {
         self.frame = std::mem::take(&mut self.pending_frame);
+        self.text = std::mem::take(&mut self.pending_text);
         self.consumed_frame.clear();
+        // Cleared only here (not in `begin_fixed`): a block set during the
+        // frame update must also hide input from that frame's fixed updates.
+        self.pointer_blocked = false;
+        self.keyboard_blocked = false;
         self.in_fixed = false;
         if paused {
             self.pending_fixed = Transitions::default();
@@ -554,6 +592,51 @@ impl Input {
             transitions.released_gamepad.clear();
             transitions.repeated_gamepad.clear();
         }
+    }
+
+    /// Text typed since the previous frame, as produced by the keyboard
+    /// layout (so `Shift+a` is `"A"`). Unlike key codes this respects
+    /// layouts and key repeat. It is not hidden by UI blocking.
+    pub fn typed_text(&self) -> &str {
+        &self.text
+    }
+
+    pub(crate) fn text_input(&mut self, text: &str) {
+        if self.focused {
+            self.pending_text.push_str(text);
+        }
+    }
+
+    /// Window size in physical pixels, as last reported by the window.
+    pub fn window_size(&self) -> [u32; 2] {
+        self.window_size
+    }
+
+    pub(crate) fn set_window_size(&mut self, size: [u32; 2]) {
+        self.window_size = size;
+    }
+
+    /// Hides mouse buttons from contexts for the rest of this frame.
+    ///
+    /// Reads through [`Input::button`], [`Input::action`] and friends see
+    /// nothing; the low-level `mouse_*` methods are unaffected.
+    pub fn block_pointer(&mut self) {
+        self.pointer_blocked = true;
+    }
+
+    /// Hides keyboard keys from contexts for the rest of this frame.
+    pub fn block_keyboard(&mut self) {
+        self.keyboard_blocked = true;
+    }
+
+    /// Whether the pointer was blocked this frame.
+    pub fn pointer_blocked(&self) -> bool {
+        self.pointer_blocked
+    }
+
+    /// Whether the keyboard was blocked this frame.
+    pub fn keyboard_blocked(&self) -> bool {
+        self.keyboard_blocked
     }
 
     pub(crate) fn set_scale_factor(&mut self, scale: f64) {
@@ -776,6 +859,27 @@ mod tests {
     }
 
     #[test]
+    fn ui_blocks_hide_game_input_for_the_frame() {
+        let mut input = configured_input();
+        input.key_event(KeyCode::Space, true, false);
+        input.begin_frame(false);
+        assert!(input.action("gameplay", "jump").unwrap().held);
+        input.block_keyboard();
+        assert!(!input.action("gameplay", "jump").unwrap().held);
+        assert!(
+            !input
+                .button("gameplay", InputButton::Key(KeyCode::Space))
+                .unwrap()
+                .held
+        );
+        input.block_pointer();
+        assert!(input.pointer_blocked() && input.keyboard_blocked());
+        input.begin_frame(false);
+        assert!(!input.keyboard_blocked() && !input.pointer_blocked());
+        assert!(input.action("gameplay", "jump").unwrap().held);
+    }
+
+    #[test]
     fn keyboard_actions_track_aggregate_edges_repeats_and_focus_loss() {
         let mut input = configured_input();
         input.key_event(KeyCode::Space, true, false);
@@ -994,6 +1098,26 @@ mod tests {
         input.pop_context();
         input.push_context("menu").unwrap();
         assert!(!input.action("menu", "confirm").unwrap().pressed);
+    }
+
+    #[test]
+    fn pressed_keys_lists_new_presses_and_contexts_are_readable() {
+        let mut input = configured_input();
+        input.key_event(KeyCode::KeyQ, true, false);
+        input.begin_frame(false);
+        assert_eq!(
+            input.pressed_keys().collect::<Vec<_>>(),
+            vec![KeyCode::KeyQ]
+        );
+        // Held keys are not "newly pressed" in the next snapshot.
+        input.begin_frame(false);
+        assert_eq!(input.pressed_keys().count(), 0);
+        let gameplay = input.context_bindings("gameplay").unwrap();
+        assert_eq!(
+            gameplay.actions["jump"],
+            vec![KeyCode::Space, KeyCode::KeyW]
+        );
+        assert!(input.context_bindings("missing").is_none());
     }
 
     #[test]

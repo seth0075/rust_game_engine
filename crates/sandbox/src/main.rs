@@ -1,12 +1,16 @@
 use rust_game_engine::{
-    AnimationController, AnimationEvent, Application, ApplicationResult, AssetEvent, AssetManager,
-    Atlas, BodyKind, BuildError, Camera2d, CameraRenderMode, Character, Collider, CollisionEvent,
-    CollisionEventKind, CollisionWorld, CompositeAnimator, DefaultPlugins, Direction, DrawOptions,
-    Engine, EngineBuilder, EngineConfig, Entity, EntityAnimationEvent, EventCursor, Game, Grid,
-    GridCoord, Input, InputContext, KeyCode, LoadedMap, MovementConfig, MovementInput, Phase,
-    Plugin, Rectangle, RenderScene, RenderSpace, SceneDescriptor, SceneManager, Sprite,
-    SpriteLayer, Stage, SystemConfig, SystemResult, TextureFilter, TileCollision, TileDefinition,
-    TileId, TileProperties, Tilemap, Tileset, Time, Transform2d, Transition, Vec2, World,
+    Anchor, AnimationController, AnimationEvent, Application, ApplicationError, ApplicationResult,
+    AssetEvent, AssetManager, Atlas, BodyKind, BuildError, Camera2d, CameraRenderMode, Character,
+    Collider, CollisionEvent, CollisionEventKind, CollisionWorld, CompositeAnimator,
+    DefaultPlugins, Direction, DrawOptions, Engine, EngineBuilder, EngineConfig, Entity,
+    EntityAnimationEvent, EventCursor, FontId, Fonts, Game, Grid, GridCoord, HUD_SCREEN, Input,
+    InputContext, KeyCode, LOADING_SCREEN, LoadedMap, MAIN_MENU_SCREEN, MenuConfig, MovementConfig,
+    MovementInput, PAUSE_MENU_SCREEN, Phase, Placement, Plugin, Rectangle, RenderScene,
+    RenderSpace, SceneDescriptor, SceneManager, Screens, Sprite, SpriteLayer, Stage, SystemConfig,
+    SystemResult, TextAlign, TextLayoutOptions, TextStyle, TextureFilter, Theme, TileCollision,
+    TileDefinition, TileId, TileProperties, Tilemap, Tileset, Time, Transform2d, Transition, Ui,
+    UiAction, UiEdges, UiEvent, UiEventKind, UiId, UiInputMode, UiLayout, UiNode, UiText, Vec2,
+    WidgetEvent, WidgetEventKind, World,
 };
 use std::error::Error;
 use std::io;
@@ -42,6 +46,18 @@ struct Sandbox {
     player: Entity,
     player_enabled: bool,
     collision_mode: bool,
+    text_mode: bool,
+    font: FontId,
+    arabic_font: FontId,
+    ui_panel: UiId,
+    ui_mode: bool,
+    dialog_button: (UiId, UiId),
+    widget_cursor: EventCursor<WidgetEvent>,
+    // Menu demo: J toggles it, and I opens the pause menu while it is on.
+    menu_mode: bool,
+    action_cursor: EventCursor<UiAction>,
+    // Set when update already ran the UI frame, so render does not repeat it.
+    ui_frame_ran: bool,
 }
 
 // Everything specific to this sandbox lives in a plugin, so the engine
@@ -89,9 +105,19 @@ impl Plugin for SandboxPlugin {
         let mut collision_cursor = EventCursor::<CollisionEvent>::new();
         let mut animation_cursor = EventCursor::<EntityAnimationEvent>::new();
         let mut asset_cursor = EventCursor::<AssetEvent>::new();
+        let mut ui_cursor = EventCursor::<UiEvent>::new();
         builder.add_system(
             Phase::Frame,
             SystemConfig::new("log_events", move |world: &mut World| -> SystemResult {
+                for event in world.events::<UiEvent>()?.read(&mut ui_cursor) {
+                    // Events go to every node on the propagation path;
+                    // log only where they started.
+                    if event.receiver == event.target
+                        && let UiEventKind::Click(button) = event.kind
+                    {
+                        log::info!("UI click: {button:?} on {:?}", event.target);
+                    }
+                }
                 for event in world
                     .events::<CollisionEvent>()?
                     .read(&mut collision_cursor)
@@ -219,6 +245,8 @@ impl Sandbox {
         })?;
         builder.add_plugin(SandboxPlugin)?;
         let mut game = builder.build();
+        // The controls screen should list only the player's bindings.
+        game.world().resource_mut::<MenuConfig>()?.controls_contexts = vec![PLAYER_CONTEXT.into()];
         {
             let world = game.world_mut();
             let mut assets = world.resource_mut::<AssetManager>()?;
@@ -289,6 +317,55 @@ impl Sandbox {
             .resource_scope::<SceneManager, _>(|world, scenes| {
                 scenes.switch_now(world, MEADOW)
             })??;
+        let (font, arabic_font) = {
+            let world = game.world();
+            let mut assets = world.resource_mut::<AssetManager>()?;
+            let mut fonts = world.resource_mut::<Fonts>()?;
+            (
+                fonts.load_asset(&mut assets, "fonts/PressStart2P-Regular.ttf")?,
+                fonts.load_asset(&mut assets, "fonts/NotoSansArabic.ttf")?,
+            )
+        };
+        let (ui_panel, dialog_button) = {
+            let mut ui = game.world().resource_mut::<Ui>()?;
+            let mut theme = Theme::new(font);
+            theme.font_size = 8.0;
+            theme.crisp_text = true;
+            ui.set_theme(theme);
+            let panel = ui.add(
+                None,
+                UiNode::new()
+                    .with_placement(Placement::anchored(
+                        Anchor::TOP_RIGHT,
+                        Anchor::TOP_RIGHT,
+                        [-6.0, 6.0],
+                    ))
+                    .with_layout(UiLayout::vertical(4.0))
+                    .with_padding(UiEdges::all(4.0))
+                    .with_background([0.05, 0.05, 0.12, 0.85])
+                    .with_border(1.0, [1.0; 4])
+                    .with_input(UiInputMode::Block)
+                    .hidden(),
+            )?;
+            ui.add(
+                Some(panel),
+                UiNode::new().with_text(UiText::new("UI panel", TextStyle::new(font, 8.0).crisp())),
+            )?;
+            // Widgets take their look from the theme set above.
+            let button = ui.add_button(Some(panel), "Click")?;
+            ui.set_tooltip(button, Some("Opens a dialog"));
+            ui.add_checkbox(Some(panel), "Sound", true)?;
+            ui.add_slider(Some(panel), [0.0, 10.0], 1.0, 5.0, 100.0)?;
+            ui.add_progress_bar(Some(panel), 0.6, 100.0)?;
+            ui.add_text_input(Some(panel), "name", 100.0, Some(12))?;
+            ui.add_dropdown(Some(panel), &["Low", "Medium", "High"], 1, 100.0)?;
+            let item = ui.add_label(Some(panel), "Drag me")?;
+            ui.make_draggable(item, 1, 0)?;
+            let slot = ui.add_label(Some(panel), "Drop here")?;
+            ui.make_drop_target(slot, &[1])?;
+            let dialog = ui.add_dialog("Dialog", "A modal dialog.", &["OK", "Cancel"])?;
+            (panel, (button, dialog.root))
+        };
         Ok(Self {
             rectangle: Rectangle {
                 position: [0.5, 0.0],
@@ -310,6 +387,16 @@ impl Sandbox {
             game,
             player,
             player_enabled: false,
+            text_mode: false,
+            font,
+            arabic_font,
+            ui_panel,
+            ui_mode: false,
+            dialog_button,
+            widget_cursor: EventCursor::new(),
+            menu_mode: false,
+            action_cursor: EventCursor::new(),
+            ui_frame_ran: false,
             collision_mode: false,
         })
     }
@@ -347,13 +434,6 @@ impl Sandbox {
         Ok(())
     }
 
-    // Runs the per-frame schedule with the engine's clock lent to the world as
-    // a resource, so systems can read `Time` like any other resource.
-    fn run_frame_systems(&mut self, time: &mut Time) -> ApplicationResult {
-        self.game.run_frame_with_time(time)?;
-        Ok(())
-    }
-
     // Runs the collision system; it sends enter/exit events that the frame
     // schedule's logger reads.
     fn refresh_collisions(&mut self) -> ApplicationResult {
@@ -382,6 +462,85 @@ impl Sandbox {
         Ok(())
     }
 
+    // Turns the menu demo on (HUD plus main menu) or off (all screens closed).
+    // Menu keys plus one engine frame. Returns whether the frame ran.
+    fn run_ui_frame(
+        &mut self,
+        time: &mut Time,
+        input: &mut Input,
+    ) -> Result<bool, ApplicationError> {
+        if self.camera_mode && input.key_pressed(KeyCode::KeyJ) {
+            self.toggle_menu_demo()?;
+        }
+        if self.camera_mode && self.menu_mode && input.key_pressed(KeyCode::KeyI) {
+            let mut screens = self.game.world().resource_mut::<Screens>()?;
+            screens.toggle(PAUSE_MENU_SCREEN)?;
+        }
+        if !(self.camera_mode && (self.player_enabled || self.ui_mode || self.menu_mode)) {
+            return Ok(false);
+        }
+        // Lending the input too lets the UI system read the mouse.
+        self.game.run_frame(time, input)?;
+        // Open the dialog when the demo button is pressed.
+        let pressed: Vec<WidgetEvent> = self
+            .game
+            .world()
+            .events::<WidgetEvent>()?
+            .read(&mut self.widget_cursor)
+            .cloned()
+            .collect();
+        let (button, dialog) = self.dialog_button;
+        for event in pressed {
+            log::info!("UI widget: {:?} {:?}", event.widget, event.kind);
+            if event.widget == button && event.kind == WidgetEventKind::Pressed {
+                self.game.world().resource_mut::<Ui>()?.open_dialog(dialog);
+            }
+        }
+        self.handle_menu_actions()?;
+        Ok(true)
+    }
+
+    fn toggle_menu_demo(&mut self) -> ApplicationResult {
+        self.menu_mode = !self.menu_mode;
+        let mut screens = self.game.world().resource_mut::<Screens>()?;
+        if self.menu_mode {
+            screens.push(HUD_SCREEN)?;
+            screens.push(MAIN_MENU_SCREEN)?;
+        } else {
+            screens.clear();
+        }
+        log::info!("Menu demo: {}", self.menu_mode);
+        Ok(())
+    }
+
+    // The menus only announce what the player chose; the game decides what
+    // that means. Here we just log and move between a few screens.
+    fn handle_menu_actions(&mut self) -> ApplicationResult {
+        let actions: Vec<UiAction> = self
+            .game
+            .world()
+            .events::<UiAction>()?
+            .read(&mut self.action_cursor)
+            .cloned()
+            .collect();
+        for action in actions {
+            let mut screens = self.game.world().resource_mut::<Screens>()?;
+            match action.action.as_str() {
+                "game.new" => {
+                    log::info!("New game requested");
+                    screens.replace(LOADING_SCREEN)?;
+                }
+                "game.loaded" => {
+                    screens.close(LOADING_SCREEN);
+                }
+                "game.main_menu" => screens.replace(MAIN_MENU_SCREEN)?,
+                "game.quit" => log::info!("Quit requested (the sandbox keeps running)"),
+                other => log::debug!("UI action: {other}"),
+            }
+        }
+        Ok(())
+    }
+
     fn update_camera_render_mode(
         &mut self,
         key_pressed: impl Fn(KeyCode) -> bool,
@@ -394,6 +553,57 @@ impl Sandbox {
             self.camera.set_render_mode(mode)?;
             log::info!("Camera rendering mode: {mode:?}");
         }
+        Ok(())
+    }
+
+    // Screen-space text samples: wrapping and alignment, shadow and outline,
+    // rich-text tags, and the crisp (unsmoothed) option.
+    fn draw_text_demo(&self, scene: &mut RenderScene) -> ApplicationResult {
+        let hud = DrawOptions {
+            space: RenderSpace::Screen,
+            ..DrawOptions::default()
+        };
+        let mut fonts = self.game.world().resource_mut::<Fonts>()?;
+        let wrapped = TextLayoutOptions {
+            max_width: Some(120.0),
+            align: TextAlign::Center,
+        };
+        let left = TextLayoutOptions {
+            max_width: None,
+            align: TextAlign::Left,
+        };
+        let style = TextStyle::new(self.font, 8.0).crisp();
+        fonts.draw_text(
+            scene,
+            "Centered text that wraps at 120 pixels.",
+            &style,
+            &wrapped,
+            [100.0, 60.0],
+            hud,
+        )?;
+        let fancy = TextStyle::new(self.font, 8.0)
+            .with_shadow([1.0, 1.0], [0.0, 0.0, 0.0, 0.8])
+            .with_outline(1.0, [0.0, 0.0, 0.0, 1.0]);
+        fonts.draw_rich_text(
+            scene,
+            "[color=#ffd23f]Gold[/color] and [color=red]red[/color] [size=16]big[/size]",
+            &fancy,
+            &left,
+            [8.0, 100.0],
+            hud,
+        )?;
+        // Latin text with an Arabic fallback font: shaped and reordered
+        // right to left inside a left-to-right line.
+        let mut mixed = TextStyle::new(self.font, 8.0).crisp();
+        mixed.fonts.push(self.arabic_font);
+        fonts.draw_text(
+            scene,
+            "Hi \u{645}\u{631}\u{62d}\u{628}\u{627} ok",
+            &mixed,
+            &left,
+            [8.0, 130.0],
+            hud,
+        )?;
         Ok(())
     }
 
@@ -493,6 +703,12 @@ impl Sandbox {
             scene.draw_rectangle_outline(bar, 1.0, [1.0; 4], hud)?;
             scene.draw_line([8.0, 151.0], [64.0, 151.0], 1.0, [1.0; 4], hud)?;
         }
+        if self.camera_mode && self.text_mode {
+            self.draw_text_demo(scene)?;
+        }
+        if self.camera_mode {
+            self.game.world().draw_ui(scene)?;
+        }
         Ok(())
     }
 }
@@ -506,9 +722,6 @@ impl Application for Sandbox {
 
     fn update_with_input(&mut self, time: &mut Time, input: &mut Input) -> ApplicationResult {
         let delta = time.delta().as_secs_f32();
-        let direction = |positive, negative| {
-            f32::from(input.key_held(positive)) - f32::from(input.key_held(negative))
-        };
         if input.key_pressed(KeyCode::KeyC) {
             self.camera_mode = !self.camera_mode;
             log::info!("Camera mode: {}", self.camera_mode);
@@ -542,6 +755,19 @@ impl Application for Sandbox {
             self.tilemap.set_layer_visible(self.detail_layer, visible)?;
             log::info!("Tilemap detail layer visible: {visible}");
         }
+        if self.camera_mode && input.key_pressed(KeyCode::KeyY) {
+            self.text_mode = !self.text_mode;
+            log::info!("Text demo: {}", self.text_mode);
+        }
+        if self.camera_mode && input.key_pressed(KeyCode::KeyU) {
+            self.ui_mode = !self.ui_mode;
+            let panel = self.ui_panel;
+            self.game
+                .world()
+                .resource_mut::<Ui>()?
+                .set_visible(panel, self.ui_mode);
+            log::info!("UI demo: {}", self.ui_mode);
+        }
         if self.camera_mode && input.key_pressed(KeyCode::KeyN) && self.player_enabled {
             self.switch_scene()?;
         }
@@ -554,8 +780,14 @@ impl Application for Sandbox {
             if input.key_pressed(KeyCode::KeyF) {
                 self.game.world().send_event(WaveRequested)?;
             }
-            self.run_frame_systems(time)?;
         }
+        self.ui_frame_ran = false;
+        if self.run_ui_frame(time, input)? {
+            self.ui_frame_ran = true;
+        }
+        let direction = |positive, negative| {
+            f32::from(input.key_held(positive)) - f32::from(input.key_held(negative))
+        };
         let movement = Vec2::new(
             direction(KeyCode::ArrowRight, KeyCode::ArrowLeft),
             direction(KeyCode::ArrowUp, KeyCode::ArrowDown),
@@ -620,10 +852,18 @@ impl Application for Sandbox {
     fn render_scene(
         &mut self,
         time: &mut Time,
-        _input: &mut Input,
+        input: &mut Input,
         _alpha: f64,
         scene: &mut RenderScene,
     ) -> ApplicationResult {
+        // `update_with_input` does not run while the game is paused, but menus
+        // must keep working then, so the UI frame runs here instead.
+        if time.is_paused() && !self.ui_frame_ran {
+            self.run_ui_frame(time, input)?;
+        }
+        // Update does not run on paused frames, so the flag must be cleared
+        // here or it would stay set and block the next paused frame.
+        self.ui_frame_ran = false;
         self.draw_scene(scene, time.elapsed())
     }
 
@@ -720,7 +960,7 @@ mod tests {
                 let step = remaining.min(MAX_STEP);
                 let mut time = Time::new(Instant::now());
                 time.begin_frame(Instant::now(), step)?;
-                self.run_frame_systems(&mut time)?;
+                self.game.run_frame_with_time(&mut time)?;
                 remaining -= step;
                 if remaining.is_zero() {
                     return Ok(());

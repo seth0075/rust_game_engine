@@ -17,8 +17,8 @@ mod worker;
 
 pub use id::{AssetId, Handle};
 pub use loader::{
-    AnimationLoader, Asset, AssetLoader, AtlasLoader, DataFile, DataLoader, LoadContext, MapLoader,
-    TextureLoader,
+    AnimationLoader, Asset, AssetLoader, AtlasLoader, DataFile, DataLoader, FontLoader,
+    LoadContext, MapLoader, TextureLoader,
 };
 pub(crate) use loader::{DirectSources, SourceFiles};
 pub use manager::AssetManager;

@@ -94,7 +94,7 @@ pub struct Viewport {
 }
 
 impl Viewport {
-    fn fit(window: [u32; 2], resolution: [u32; 2]) -> Option<Self> {
+    pub(crate) fn fit(window: [u32; 2], resolution: [u32; 2]) -> Option<Self> {
         let [w, h] = window;
         if w == 0 || h == 0 {
             return None;

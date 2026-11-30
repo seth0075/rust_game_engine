@@ -24,13 +24,16 @@ mod graphics;
 mod grid;
 mod input;
 mod map;
+mod menu;
 mod movement;
 mod object;
 mod scene;
 mod sprite;
 mod system;
+mod text;
 mod tilemap;
 mod time;
+mod ui;
 mod window;
 pub use animation::{
     AnimationClip, AnimationController, AnimationError, AnimationEvent, AnimationFrame,
@@ -39,13 +42,13 @@ pub use animation::{
 };
 pub use app::{
     AnimationPlugin, AssetPlugin, BuildError, CollisionPlugin, DefaultPlugins, EngineBuilder, Game,
-    Phase, Plugin, ScenePlugin,
+    MenuPlugin, Phase, Plugin, ScenePlugin, TextPlugin, UiPlugin,
 };
 pub use application::{Application, ApplicationError, ApplicationResult};
 pub use assets::{
     AnimationLoader, Asset, AssetError, AssetEvent, AssetEventKind, AssetId, AssetLoader,
-    AssetManager, AssetStatus, AtlasLoader, DataFile, DataLoader, Handle, LoadContext, MapLoader,
-    TextureLoader,
+    AssetManager, AssetStatus, AtlasLoader, DataFile, DataLoader, FontLoader, Handle, LoadContext,
+    MapLoader, TextureLoader,
 };
 pub use camera::{Bounds2, Camera2d, CameraError, CameraRenderMode, Viewport};
 pub use collision::{
@@ -70,6 +73,13 @@ pub use map::{
     LoadedMap, MapLayer, MapLayerKind, MapLoadError, MapObject, MapObjectShape, MapProperties,
     MapProperty,
 };
+pub use menu::{
+    BindTarget, Bindings, CONTROLS_SCREEN, HUD_SCREEN, HudState, LOADING_SCREEN, MAIN_MENU_SCREEN,
+    MenuConfig, MenuError, PAUSE_MENU_SCREEN, PausePolicy, SETTINGS_SCREEN, ScreenContext,
+    ScreenEvent, ScreenEventKind, ScreenId, ScreenOptions, ScreenTransition, Screens, Settings,
+    SettingsChanged, TemplateArgs, Templates, UiAction, UiValue, binding_sync_system, menu_system,
+    screens_system, ui_action_system,
+};
 pub use movement::{
     Character, Direction, MovementConfig, MovementError, MovementInput, MovementState,
 };
@@ -85,12 +95,23 @@ pub use system::{
     SystemResult, animation_system, asset_system, collision_system, movement_animation_system,
     resource_exists,
 };
+pub use text::{
+    Font, FontId, Fonts, GlyphMetrics, LineMetrics, PositionedGlyph, RasterGlyph, StyledChar, Text,
+    TextAlign, TextError, TextLayout, TextLayoutOptions, TextLine, TextOutline, TextShadow,
+    TextStyle, font_system,
+};
 pub use tilemap::{
     CHUNK_SIZE, ChunkCoord, ChunkMapError, ChunkTile, ChunkedTilemap, TileCollision,
     TileDefinition, TileFrame, TileId, TileProperties, Tilemap, TilemapError, Tileset,
 };
 pub use time::{
     Cooldown, FIXED_DELTA, MAX_FIXED_UPDATES, MAX_FRAME_DELTA, Time, TimeError, Timer, interpolate,
+};
+pub use ui::{
+    Anchor, CrossAlign, Length, NineSlice, Placement, StateStyle, StyleRole, Theme, Ui, UiContent,
+    UiDialog, UiEdges, UiError, UiEvent, UiEventKind, UiId, UiImage, UiInput, UiInputMode,
+    UiLayout, UiNav, UiNode, UiOutput, UiRect, UiScaling, UiScrollView, UiTabs, UiText,
+    WidgetEvent, WidgetEventKind, WidgetState, WidgetStyle, ui_system,
 };
 pub use window::{Engine, WindowHandle, WindowState, run};
 

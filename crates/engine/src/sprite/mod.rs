@@ -110,6 +110,20 @@ impl Texture {
         }
     }
 
+    /// Wraps raw 8-bit RGBA pixels (row-major, top row first) as a texture.
+    ///
+    /// Returns `None` when `pixels` is not exactly `width * height * 4` bytes
+    /// or either dimension is zero.
+    pub fn from_rgba8(size: [u32; 2], pixels: Vec<u8>) -> Option<Self> {
+        let expected = size[0] as usize * size[1] as usize * 4;
+        if size.contains(&0) || pixels.len() != expected {
+            return None;
+        }
+        Some(Self {
+            data: Arc::new(TextureData { size, pixels }),
+        })
+    }
+
     /// Texture dimensions in pixels.
     pub fn size(&self) -> [u32; 2] {
         self.data.size

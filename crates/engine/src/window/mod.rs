@@ -307,6 +307,9 @@ impl<A: Application> ApplicationHandler<WindowCommand> for PlatformApplication<A
                 let window = Arc::new(window);
                 let state = WindowState::from_window(&window, settings.mode);
                 self.frames.input.set_scale_factor(state.scale_factor);
+                self.frames
+                    .input
+                    .set_window_size([state.physical_size.width, state.physical_size.height]);
                 self.frames.input.set_focused(state.focused);
                 window.set_cursor_visible(self.cursor_visible);
                 let graphics = match pollster::block_on(Graphics::new(Arc::clone(&window))) {
@@ -421,6 +424,7 @@ impl<A: Application> ApplicationHandler<WindowCommand> for PlatformApplication<A
                 }
             }
             WindowEvent::Resized(size) => {
+                self.frames.input.set_window_size([size.width, size.height]);
                 if let Some(graphics) = &mut self.graphics {
                     graphics.resize(*size);
                 }
@@ -431,6 +435,11 @@ impl<A: Application> ApplicationHandler<WindowCommand> for PlatformApplication<A
                 self.frames.input.set_scale_factor(*scale_factor)
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                if event.state == ElementState::Pressed
+                    && let Some(text) = &event.text
+                {
+                    self.frames.input.text_input(text);
+                }
                 if let PhysicalKey::Code(key) = event.physical_key {
                     self.frames.input.key_event(
                         key,

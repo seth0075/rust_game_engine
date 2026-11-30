@@ -108,6 +108,12 @@ pub enum ObjectError {
     /// A sprite or resulting draw command is invalid.
     #[error("object sprite error: {0}")]
     Sprite(#[from] SpriteError),
+    /// A text component could not be laid out or drawn.
+    #[error(transparent)]
+    Text(#[from] crate::TextError),
+    /// A required world resource is missing or already borrowed.
+    #[error(transparent)]
+    Resource(#[from] crate::ResourceError),
 }
 
 // Game-object behavior lives in a second `impl` block on `World`. Rust allows
@@ -242,7 +248,7 @@ impl World {
         Ok(self.resolve(entity, &mut BTreeMap::new())?.1)
     }
 
-    fn resolve(
+    pub(crate) fn resolve(
         &self,
         entity: Entity,
         resolved: &mut BTreeMap<Entity, (Mat4, bool)>,
