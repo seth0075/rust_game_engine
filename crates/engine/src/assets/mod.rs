@@ -1,14 +1,27 @@
-//! A cache of loaded assets, meant to be stored as a world resource.
+//! Asset management: identifiers, typed handles, loaders, background loading,
+//! usage tracking, and hot reload.
 //!
-//! Paths are relative to the asset root. The first request loads the file and
-//! later requests for the same path return the shared copy, so several
-//! sprites or animators can use one texture without loading it twice.
+//! Paths are relative to the asset root. Loading the same path twice shares
+//! one copy, so several sprites or animators can use one texture without
+//! loading it twice.
 
-use std::collections::HashMap;
-use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::path::PathBuf;
 
-use crate::{AnimationError, AnimationSet, Atlas, SpriteError, Texture};
+use crate::{MapLoadError, SpriteError};
+
+mod id;
+mod loader;
+mod manager;
+mod store;
+mod worker;
+
+pub use id::{AssetId, Handle};
+pub use loader::{
+    AnimationLoader, Asset, AssetLoader, AtlasLoader, DataFile, DataLoader, LoadContext, MapLoader,
+    TextureLoader,
+};
+pub(crate) use loader::{DirectSources, SourceFiles};
+pub use manager::AssetManager;
 
 /// Errors from loading assets.
 #[derive(Debug, thiserror::Error)]
@@ -21,98 +34,60 @@ pub enum AssetError {
     Sprite(#[from] SpriteError),
     /// An animation file failed to load.
     #[error(transparent)]
-    Animation(#[from] AnimationError),
+    Animation(#[from] crate::AnimationError),
+    /// A map failed to load.
+    #[error(transparent)]
+    Map(#[from] MapLoadError),
+    /// No loader is registered for this asset type.
+    #[error("no loader registered for {0}")]
+    NoLoader(&'static str),
+    /// A file could not be read.
+    #[error("failed to read {path:?}: {source}")]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    /// A data file could not be parsed.
+    #[error("invalid data file {path:?}: {message}")]
+    Data { path: PathBuf, message: String },
+    /// An earlier load of this asset failed or the asset disappeared.
+    #[error("asset {id} is unavailable: {message}")]
+    Failed { id: AssetId, message: String },
+    /// A loader panicked.
+    #[error("the asset loader panicked")]
+    LoaderPanicked,
 }
 
-/// Loads assets from a directory and remembers them.
-#[derive(Debug)]
-pub struct AssetManager {
-    root: PathBuf,
-    textures: HashMap<PathBuf, Texture>,
-    atlases: HashMap<PathBuf, Arc<Atlas>>,
-    animation_sets: HashMap<PathBuf, Arc<AnimationSet>>,
+/// Where an asset is in its lifecycle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssetStatus {
+    /// A load is in flight.
+    Loading,
+    Ready,
+    /// The load failed with this message.
+    Failed(String),
+    /// The asset is not stored (never loaded, or unloaded).
+    Unloaded,
 }
 
-impl AssetManager {
-    /// Creates a manager that reads files below `root`. Nothing is loaded yet.
-    pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self {
-            root: root.into(),
-            textures: HashMap::new(),
-            atlases: HashMap::new(),
-            animation_sets: HashMap::new(),
-        }
-    }
-
-    /// The directory assets are loaded from.
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
-    /// Number of assets currently cached.
-    pub fn loaded_count(&self) -> usize {
-        self.textures.len() + self.atlases.len() + self.animation_sets.len()
-    }
-
-    /// Loads (or reuses) a PNG texture.
-    pub fn texture(&mut self, path: impl AsRef<Path>) -> Result<Texture, AssetError> {
-        let key = normalize(path.as_ref())?;
-        if let Some(texture) = self.textures.get(&key) {
-            return Ok(texture.clone());
-        }
-        let texture = Texture::load_png(self.root.join(&key))?;
-        self.textures.insert(key, texture.clone());
-        Ok(texture)
-    }
-
-    /// Loads (or reuses) a TOML sprite atlas.
-    pub fn atlas(&mut self, path: impl AsRef<Path>) -> Result<Arc<Atlas>, AssetError> {
-        let key = normalize(path.as_ref())?;
-        if let Some(atlas) = self.atlases.get(&key) {
-            return Ok(Arc::clone(atlas));
-        }
-        let atlas = Arc::new(Atlas::load(self.root.join(&key))?);
-        self.atlases.insert(key, Arc::clone(&atlas));
-        Ok(atlas)
-    }
-
-    /// Loads (or reuses) a TOML animation set.
-    pub fn animation_set(
-        &mut self,
-        path: impl AsRef<Path>,
-    ) -> Result<Arc<AnimationSet>, AssetError> {
-        let key = normalize(path.as_ref())?;
-        if let Some(set) = self.animation_sets.get(&key) {
-            return Ok(Arc::clone(set));
-        }
-        let set = AnimationSet::load_shared(self.root.join(&key))?;
-        self.animation_sets.insert(key, Arc::clone(&set));
-        Ok(set)
-    }
-
-    /// Forgets every cached asset. Values already handed out stay valid.
-    pub fn clear(&mut self) {
-        self.textures.clear();
-        self.atlases.clear();
-        self.animation_sets.clear();
-    }
+/// What happened to an asset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssetEventKind {
+    Loaded,
+    /// A changed file was hot reloaded.
+    Reloaded,
+    Failed(String),
+    Unloaded,
 }
 
-// Rejects paths that could escape the root and drops `.` parts so that
-// "a/./b.png" and "a/b.png" share one cache entry.
-fn normalize(path: &Path) -> Result<PathBuf, AssetError> {
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::Normal(part) => normalized.push(part),
-            Component::CurDir => {}
-            _ => return Err(AssetError::InvalidPath(path.to_owned())),
-        }
-    }
-    if normalized.as_os_str().is_empty() {
-        return Err(AssetError::InvalidPath(path.to_owned()));
-    }
-    Ok(normalized)
+/// A change in an asset's lifecycle, reported by
+/// [`AssetManager::take_events`] (or as an ECS event via `asset_system`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetEvent {
+    pub id: AssetId,
+    /// The Rust type name of the asset.
+    pub asset_type: &'static str,
+    pub kind: AssetEventKind,
 }
 
 #[cfg(test)]

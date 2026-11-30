@@ -254,3 +254,31 @@ fn builtin_systems_report_missing_resources() {
     world.register_event::<EntityAnimationEvent>();
     schedule.run(&mut world).unwrap();
 }
+
+#[test]
+fn asset_system_installs_background_loads_and_reports_events() {
+    let mut world = World::new();
+    world.register_event::<crate::AssetEvent>();
+    let mut assets = crate::AssetManager::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets"));
+    let handle = assets.load_async::<crate::Texture>("sprites.png").unwrap();
+    world.insert_resource(assets);
+
+    let mut schedule = Schedule::new();
+    schedule
+        .add_system(SystemConfig::new("assets", asset_system))
+        .unwrap();
+    // The worker thread finishes on its own time, so keep running until the event shows up.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while world.events::<crate::AssetEvent>().unwrap().is_empty() && Instant::now() < deadline {
+        schedule.run(&mut world).unwrap();
+    }
+    let events: Vec<_> = world
+        .events::<crate::AssetEvent>()
+        .unwrap()
+        .iter()
+        .cloned()
+        .collect();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, crate::AssetEventKind::Loaded);
+    assert_eq!(events[0].id, *handle.id());
+}

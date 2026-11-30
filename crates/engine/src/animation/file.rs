@@ -25,7 +25,8 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use super::{AnimationClip, AnimationError, AnimationFrame, AnimationSet, AnimationState};
-use crate::{Direction, Texture, TextureRegion};
+use crate::assets::{DirectSources, SourceFiles};
+use crate::{Direction, TextureRegion};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -80,7 +81,14 @@ impl AnimationSet {
     /// Loads an animation set from a TOML file. The image path is resolved
     /// relative to the file.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, AnimationError> {
-        let path = path.as_ref();
+        Self::load_with(path.as_ref(), &mut DirectSources)
+    }
+
+    // `sources` decides how the image is loaded, so the asset manager can share textures.
+    pub(crate) fn load_with(
+        path: &Path,
+        sources: &mut dyn SourceFiles,
+    ) -> Result<Self, AnimationError> {
         let contents = std::fs::read_to_string(path).map_err(|source| AnimationError::Read {
             path: path.to_owned(),
             source,
@@ -103,7 +111,7 @@ impl AnimationSet {
             .parent()
             .unwrap_or(Path::new(""))
             .join(&definition.image);
-        let mut set = AnimationSet::new(Texture::load_png(image)?);
+        let mut set = AnimationSet::new(sources.texture(&image)?);
         for (name, state) in definition.states {
             let seconds = |value: f32| {
                 Duration::try_from_secs_f32(value)

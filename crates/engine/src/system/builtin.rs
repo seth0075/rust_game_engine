@@ -3,7 +3,7 @@
 //! These connect the earlier chapters to events: they run an existing
 //! simulation step and publish its results as events other systems can read.
 
-use crate::{AnimationEvent, CollisionWorld, Entity, SystemResult, Time, World};
+use crate::{AnimationEvent, AssetManager, CollisionWorld, Entity, SystemResult, Time, World};
 
 /// An animation event together with the entity whose animator produced it.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,6 +45,22 @@ pub fn collision_system(world: &mut World) -> SystemResult {
     // The resource guard is a shared borrow of `world`, so reading the
     // colliders at the same time is allowed.
     let events = world.resource_mut::<CollisionWorld>()?.update(world)?;
+    for event in events {
+        world.send_event(event)?;
+    }
+    Ok(())
+}
+
+/// Finishes background asset loads, checks for changed files (when hot reload
+/// is on), and sends an [`AssetEvent`] for each change.
+///
+/// Needs an `AssetManager` resource and a registered `AssetEvent` queue.
+pub fn asset_system(world: &mut World) -> SystemResult {
+    let events = {
+        let mut assets = world.resource_mut::<AssetManager>()?;
+        assets.update();
+        assets.take_events()
+    };
     for event in events {
         world.send_event(event)?;
     }

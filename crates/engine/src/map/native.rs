@@ -8,6 +8,7 @@ use super::{
     LoadedMap, MapLayer, MapLayerKind, MapLoadError, MapObject, MapObjectShape, invalid,
     native_properties, parent, read_json, value_to_toml,
 };
+use crate::assets::SourceFiles;
 use crate::{
     ChunkTile, ChunkedTilemap, Grid, GridCoord, Texture, TextureFilter, TextureRegion,
     TileCollision, TileDefinition, TileId, TileProperties, Tileset, Vec2,
@@ -117,7 +118,7 @@ fn yes() -> bool {
     true
 }
 
-pub(super) fn load(path: &Path) -> Result<LoadedMap, MapLoadError> {
+pub(super) fn load(path: &Path, sources: &mut dyn SourceFiles) -> Result<LoadedMap, MapLoadError> {
     let file: File = read_json(path)?;
     if file.version != 1 {
         return Err(invalid(
@@ -144,7 +145,7 @@ pub(super) fn load(path: &Path) -> Result<LoadedMap, MapLoadError> {
         let texture = if let Some(texture) = textures.get(&image) {
             texture.clone()
         } else {
-            let texture = Texture::load_png(&image)?;
+            let texture = sources.texture(&image)?;
             textures.insert(image, texture.clone());
             texture
         };

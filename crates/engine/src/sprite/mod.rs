@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
+use crate::assets::{DirectSources, SourceFiles};
+
 pub(crate) mod renderer;
 
 /// Errors loading textures and atlases or describing a sprite.
@@ -84,6 +86,28 @@ impl Texture {
                 pixels: image.into_raw(),
             }),
         })
+    }
+
+    /// An 8x8 magenta-and-black checkerboard, the conventional stand-in for a
+    /// texture that is missing or has not finished loading.
+    pub fn placeholder() -> Self {
+        let mut pixels = Vec::with_capacity(8 * 8 * 4);
+        for y in 0..8_u32 {
+            for x in 0..8_u32 {
+                let magenta = (x + y) % 2 == 0;
+                pixels.extend_from_slice(if magenta {
+                    &[255, 0, 255, 255]
+                } else {
+                    &[0, 0, 0, 255]
+                });
+            }
+        }
+        Self {
+            data: Arc::new(TextureData {
+                size: [8, 8],
+                pixels,
+            }),
+        }
     }
 
     /// Texture dimensions in pixels.
@@ -272,7 +296,14 @@ pub struct Atlas {
 impl Atlas {
     /// Loads metadata and its image, whose path is relative to the metadata file.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, SpriteError> {
-        let path = path.as_ref();
+        Self::load_with(path.as_ref(), &mut DirectSources)
+    }
+
+    // `sources` decides how the image is loaded, so the asset manager can share textures.
+    pub(crate) fn load_with(
+        path: &Path,
+        sources: &mut dyn SourceFiles,
+    ) -> Result<Self, SpriteError> {
         let text = std::fs::read_to_string(path).map_err(|source| SpriteError::Read {
             path: path.to_owned(),
             source,
@@ -286,7 +317,7 @@ impl Atlas {
             .parent()
             .unwrap_or_else(|| Path::new(""))
             .join(metadata.image);
-        let texture = Texture::load_png(image_path)?;
+        let texture = sources.texture(&image_path)?;
         for region in metadata.regions.values() {
             region.validate(texture.size())?;
         }

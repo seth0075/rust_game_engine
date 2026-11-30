@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::assets::{DirectSources, SourceFiles};
 use crate::{ChunkMapError, ChunkedTilemap, GridError, SpriteError, TilemapError, Vec2};
 
 mod native;
@@ -153,12 +154,28 @@ pub enum MapLoadError {
 impl LoadedMap {
     /// Loads the engine's native JSON map format.
     pub fn load_native(path: impl AsRef<Path>) -> Result<Self, MapLoadError> {
-        native::load(path.as_ref())
+        native::load(path.as_ref(), &mut DirectSources)
     }
 
     /// Loads a Tiled JSON map.
     pub fn load_tiled(path: impl AsRef<Path>) -> Result<Self, MapLoadError> {
-        tiled::load(path.as_ref())
+        tiled::load(path.as_ref(), &mut DirectSources)
+    }
+
+    // The `_with` versions let the asset manager supply shared textures and
+    // record which files the map was built from.
+    pub(crate) fn load_native_with(
+        path: &Path,
+        sources: &mut dyn SourceFiles,
+    ) -> Result<Self, MapLoadError> {
+        native::load(path, sources)
+    }
+
+    pub(crate) fn load_tiled_with(
+        path: &Path,
+        sources: &mut dyn SourceFiles,
+    ) -> Result<Self, MapLoadError> {
+        tiled::load(path, sources)
     }
 }
 

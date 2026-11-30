@@ -11,6 +11,7 @@ use super::{
     LoadedMap, MapLayer, MapLayerKind, MapLoadError, MapObject, MapObjectShape, MapProperties,
     MapProperty, finite_vec, invalid, parent, read_json, unsupported, value_to_toml,
 };
+use crate::assets::SourceFiles;
 use crate::{
     ChunkTile, ChunkedTilemap, Grid, GridCoord, Texture, TextureFilter, TextureRegion,
     TileCollision, TileDefinition, TileFrame, TileId, TileProperties, Tileset, Vec2,
@@ -219,11 +220,15 @@ fn properties(items: Vec<Property>, path: &Path) -> Result<MapProperties, MapLoa
     Ok(result)
 }
 
-fn texture(path: PathBuf, cache: &mut BTreeMap<PathBuf, Texture>) -> Result<Texture, MapLoadError> {
+fn texture(
+    path: PathBuf,
+    cache: &mut BTreeMap<PathBuf, Texture>,
+    sources: &mut dyn SourceFiles,
+) -> Result<Texture, MapLoadError> {
     if let Some(texture) = cache.get(&path) {
         return Ok(texture.clone());
     }
-    let texture = Texture::load_png(&path)?;
+    let texture = sources.texture(&path)?;
     cache.insert(path, texture.clone());
     Ok(texture)
 }
@@ -236,7 +241,7 @@ fn gid(first: u32, local: u32, path: &Path) -> Result<TileId, MapLoadError> {
     Ok(TileId(id))
 }
 
-pub(super) fn load(path: &Path) -> Result<LoadedMap, MapLoadError> {
+pub(super) fn load(path: &Path, sources: &mut dyn SourceFiles) -> Result<LoadedMap, MapLoadError> {
     let map: Map = read_json(path)?;
     if map.orientation != "orthogonal" || map.staggeraxis.is_some() {
         return Err(unsupported(
@@ -291,6 +296,7 @@ pub(super) fn load(path: &Path) -> Result<LoadedMap, MapLoadError> {
                     "XML tilesets; export the tileset as JSON",
                 ));
             }
+            sources.note_file(&source);
             (read_json(&source)?, source)
         } else {
             (
@@ -348,7 +354,7 @@ pub(super) fn load(path: &Path) -> Result<LoadedMap, MapLoadError> {
         };
         let atlas = file
             .image
-            .map(|image| texture(parent(&source).join(image), &mut cache))
+            .map(|image| texture(parent(&source).join(image), &mut cache, &mut *sources))
             .transpose()?;
         for local in ids {
             let id = gid(reference.firstgid, local, &source)?;
@@ -382,7 +388,7 @@ pub(super) fn load(path: &Path) -> Result<LoadedMap, MapLoadError> {
                 let image = tile.and_then(|tile| tile.image.as_ref()).ok_or_else(|| {
                     invalid(&source, format!("collection tile {local} has no image"))
                 })?;
-                let texture = texture(parent(&source).join(image), &mut cache)?;
+                let texture = texture(parent(&source).join(image), &mut cache, &mut *sources)?;
                 let [width, height] = texture.size();
                 (
                     texture,

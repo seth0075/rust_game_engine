@@ -28,7 +28,11 @@ pub use animation::{
     SpriteLayer,
 };
 pub use application::{Application, ApplicationError, ApplicationResult};
-pub use assets::{AssetError, AssetManager};
+pub use assets::{
+    AnimationLoader, Asset, AssetError, AssetEvent, AssetEventKind, AssetId, AssetLoader,
+    AssetManager, AssetStatus, AtlasLoader, DataFile, DataLoader, Handle, LoadContext, MapLoader,
+    TextureLoader,
+};
 pub use camera::{Bounds2, Camera2d, CameraError, CameraRenderMode, Viewport};
 pub use collision::{
     Aabb, Axis, AxisSweep, BodyKind, Collider, CollisionError, CollisionEvent, CollisionEventKind,
@@ -59,7 +63,8 @@ pub use object::{Children, ObjectError, Parent, RenderLayer, Transform2d, Visibi
 pub use sprite::{Atlas, Sprite, SpriteError, Texture, TextureFilter, TextureRegion};
 pub use system::{
     EntityAnimationEvent, Schedule, ScheduleError, Stage, System, SystemConfig, SystemError,
-    SystemResult, animation_system, collision_system, movement_animation_system, resource_exists,
+    SystemResult, animation_system, asset_system, collision_system, movement_animation_system,
+    resource_exists,
 };
 pub use tilemap::{
     CHUNK_SIZE, ChunkCoord, ChunkMapError, ChunkTile, ChunkedTilemap, TileCollision,

@@ -22,8 +22,8 @@ use crate::{CommandError, World};
 mod builtin;
 
 pub use builtin::{
-    EntityAnimationEvent, animation_system, collision_system, movement_animation_system,
-    resource_exists,
+    EntityAnimationEvent, animation_system, asset_system, collision_system,
+    movement_animation_system, resource_exists,
 };
 
 /// The error a system may return. Boxing lets each system use its own error type.

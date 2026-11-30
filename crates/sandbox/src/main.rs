@@ -1,12 +1,12 @@
 use rust_game_engine::{
-    AnimationController, AnimationEvent, Application, ApplicationResult, AssetManager, Atlas,
-    BodyKind, Camera2d, CameraRenderMode, Character, Collider, CollisionEvent, CollisionEventKind,
-    CollisionWorld, CompositeAnimator, Direction, DrawOptions, Engine, EngineConfig, Entity,
-    EntityAnimationEvent, EventCursor, Grid, GridCoord, Input, InputContext, KeyCode, LoadedMap,
-    MovementConfig, MovementInput, Rectangle, RenderScene, RenderSpace, Schedule, ScheduleError,
-    Sprite, SpriteLayer, Stage, SystemConfig, SystemResult, TextureFilter, TileCollision,
-    TileDefinition, TileId, TileProperties, Tilemap, Tileset, Time, Transform2d, Vec2, World,
-    animation_system, collision_system, movement_animation_system,
+    AnimationController, AnimationEvent, Application, ApplicationResult, AssetEvent, AssetManager,
+    Atlas, BodyKind, Camera2d, CameraRenderMode, Character, Collider, CollisionEvent,
+    CollisionEventKind, CollisionWorld, CompositeAnimator, Direction, DrawOptions, Engine,
+    EngineConfig, Entity, EntityAnimationEvent, EventCursor, Grid, GridCoord, Input, InputContext,
+    KeyCode, LoadedMap, MovementConfig, MovementInput, Rectangle, RenderScene, RenderSpace,
+    Schedule, ScheduleError, Sprite, SpriteLayer, Stage, SystemConfig, SystemResult, TextureFilter,
+    TileCollision, TileDefinition, TileId, TileProperties, Tilemap, Tileset, Time, Transform2d,
+    Vec2, World, animation_system, asset_system, collision_system, movement_animation_system,
 };
 use std::error::Error;
 use std::io;
@@ -51,6 +51,8 @@ fn build_schedules(player: Entity) -> Result<(Schedule, Schedule), ScheduleError
     fixed.add_system(SystemConfig::new("collisions", collision_system).stage(Stage::PostUpdate))?;
 
     let mut frame = Schedule::new().updates_events(true);
+    // Finish background loads and hot reloads before anything reads assets.
+    frame.add_system(SystemConfig::new("assets", asset_system).stage(Stage::First))?;
     // `move` copies the cursor and player into the closure, which keeps them
     // between runs because the closure is FnMut.
     let mut wave_cursor = EventCursor::<WaveRequested>::new();
@@ -83,6 +85,7 @@ fn build_schedules(player: Entity) -> Result<(Schedule, Schedule), ScheduleError
     frame.add_system(SystemConfig::new("animate", animation_system).after("movement_animation"))?;
     let mut collision_cursor = EventCursor::<CollisionEvent>::new();
     let mut animation_cursor = EventCursor::<EntityAnimationEvent>::new();
+    let mut asset_cursor = EventCursor::<AssetEvent>::new();
     frame.add_system(
         SystemConfig::new("log_events", move |world: &mut World| -> SystemResult {
             for event in world
@@ -99,6 +102,9 @@ fn build_schedules(player: Entity) -> Result<(Schedule, Schedule), ScheduleError
                     event.b,
                     event.trigger
                 );
+            }
+            for event in world.events::<AssetEvent>()?.read(&mut asset_cursor) {
+                log::info!("Asset {:?}: {}", event.kind, event.id);
             }
             for event in world
                 .events::<EntityAnimationEvent>()?
@@ -196,7 +202,11 @@ impl Sandbox {
             ..Transform2d::default()
         })?;
         // Animations are described by TOML files; the hat is a synchronized overlay layer.
-        player_world.insert_resource(AssetManager::new(asset_root));
+        let mut assets = AssetManager::new(asset_root);
+        // Edit an asset file while the sandbox runs and it reloads itself.
+        assets.set_hot_reload(Some(Duration::from_millis(500)));
+        player_world.insert_resource(assets);
+        player_world.register_event::<AssetEvent>();
         player_world.insert_resource(CollisionWorld::new(16.0)?);
         player_world.register_event::<CollisionEvent>();
         player_world.register_event::<EntityAnimationEvent>();

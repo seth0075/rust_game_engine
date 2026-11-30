@@ -701,6 +701,47 @@ per-frame schedule (which owns event lifetimes) handles a custom
 playback, and logging of collision and animation events. Its animation files
 come from an `AssetManager` resource.
 
+## Asset management
+
+`AssetManager` (usually a world resource) loads files below an asset root and
+shares them.
+
+- **Ids and handles.** `AssetId` is a normalized relative path (`./a.png` and
+  `a.png` are one id; absolute paths and `..` are rejected). `load::<A>(path)`
+  returns a typed `Handle<A>`; loading the same path again returns an equal
+  handle and never reads the file twice (also for an async load in flight).
+- **Fallbacks.** `get(&handle)` returns the asset, or the registered fallback
+  while it is loading, failed, or unloaded. Textures fall back to a magenta
+  checkerboard; use `set_fallback` for other types.
+- **Loaders.** `AssetLoader` has `load` (may run on a worker thread) and
+  `finalize` (always runs on the thread that polls the manager). Built in:
+  `TextureLoader`, `AtlasLoader`, `AnimationLoader`, `MapLoader` (Tiled JSON,
+  or `*.native.json`) and `DataLoader<T>` (any serde type from `.toml` or
+  `.json`, giving `DataFile<T>`). Register more with `register_loader`.
+- **Dependencies and sharing.** Everything a loader reads through its
+  `LoadContext` is tracked: `dependencies(&handle)` lists an atlas's image,
+  a map's tilesets, and so on. Textures are shared by path, so an atlas and a
+  texture asset use one decoded image and one GPU upload.
+- **Usage and unloading.** Each live handle counts as a use (`usage`).
+  `unload_unused()` removes assets nobody holds; `unload(&handle)` removes one
+  explicitly.
+- **Background loading.** `load_async` and `preload` start loads on a small
+  worker pool; `poll()` / `update()` install results, `wait_idle()` blocks,
+  and a panicking loader becomes a `Failed` status. Workers only decode CPU
+  data: GPU upload happens lazily on the render thread, and `finalize` runs on
+  the polling thread.
+- **Hot reload.** `set_hot_reload(Some(interval))` makes `update()` compare
+  file modification times (polling, so no extra dependency). Changed assets,
+  including ones whose dependencies changed, reload in the background; the old
+  asset stays usable and a failed reload keeps it.
+- **Events.** `take_events()` yields `AssetEvent`s (`Loaded`, `Reloaded`,
+  `Failed`, `Unloaded`); `asset_system` forwards them as ECS events.
+
+The sandbox runs `asset_system` first every frame with hot reload on, so
+editing `assets\player.toml` or a PNG while it runs makes the manager reload
+the asset and log the event (the sandbox's animator keeps the set it already
+holds; use `get` on a handle to see updates).
+
 ## Game objects and transforms
 
 Game objects are [entities](#entity-component-system) in a `World`; there is no
