@@ -1,0 +1,7 @@
+[components]
+layer = 3
+
+[components.sprite]
+atlas = "sprites.toml"
+region = "flower"
+size = [16.0, 16.0]

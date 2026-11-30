@@ -742,6 +742,41 @@ editing `assets\player.toml` or a PNG while it runs makes the manager reload
 the asset and log the event (the sandbox's animator keeps the set it already
 holds; use `get` on a handle to see updates).
 
+## Scenes, worlds, and prefabs
+
+- **Worlds.** `Worlds` owns named `World`s (a default `main` world plus any
+  created with `create`); `WorldId`s are never reused and the default world
+  cannot be destroyed. `WorldEntity` pairs a world with an entity.
+- **Persistent vs temporary.** Entities are temporary unless marked
+  `Persistent` (`world.mark_persistent(entity)`). `despawn_temporary` removes
+  everything else; persistent children of a temporary parent are detached
+  first so they survive.
+- **Prefabs.** A prefab is a TOML file: `[components.<name>]` tables, an
+  optional `prefab = "base.toml"` to inherit from, and `[[children]]` nested
+  prefabs. Overrides merge table by table (children are appended, base cycles
+  are errors). Built-in component names are `transform`, `visible`, `layer`,
+  `collider`, `character` and `sprite`; register more with
+  `PrefabRegistry::register::<T>(name)` (serde). `validate` dry-runs a prefab
+  and `capture` turns an entity back into one.
+- **Scenes.** A scene file is a list of `[[entities]]` prefab nodes. A
+  `SceneManager` registers scenes by `SceneId` (from a file and/or a `Scene`
+  hook with `enter`/`exit`) and switches with `Transition::Instant` or
+  `Transition::Fade`. A switch loads and validates the new file first, so a
+  broken scene leaves the current one intact; then it runs `exit`, removes
+  temporary entities and scoped resources (except `preserve_resource`
+  ones), instantiates the new entities, runs `enter`, and sends
+  `SceneChanged`.
+- **Plugins and builder.** `EngineBuilder` collects `Plugin`s, which register
+  systems (`Phase::Startup/Fixed/Frame`), resources, events, asset loaders and
+  render hooks, then `build()` makes a `Game`. `DefaultPlugins` bundles the
+  asset, scene, collision and animation plugins. The crate root exports the
+  public API (and a `prelude`); `unreachable_pub` is denied so internals stay
+  `pub(crate)`.
+
+The sandbox's own wiring now lives in a `SandboxPlugin` inside the sandbox
+crate. Press `C`, then `B`, then `N` to fade between the `meadow` and `cave`
+scenes (`assets\scenes`); the player, hat layer and trigger zone persist.
+
 ## Game objects and transforms
 
 Game objects are [entities](#entity-component-system) in a `World`; there is no

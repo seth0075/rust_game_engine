@@ -102,7 +102,7 @@ pub(super) struct Runtime {
 }
 
 impl Runtime {
-    pub fn new(root: PathBuf) -> (Self, Receiver<Completion>) {
+    pub(crate) fn new(root: PathBuf) -> (Self, Receiver<Completion>) {
         let (sender, receiver) = channel();
         let runtime = Self {
             root,
@@ -114,12 +114,16 @@ impl Runtime {
         (runtime, receiver)
     }
 
-    pub fn context(&self, id: AssetId) -> LoadContext {
+    pub(crate) fn context(&self, id: AssetId) -> LoadContext {
         LoadContext::new(self.root.clone(), id, Arc::clone(&self.textures))
     }
 
     /// Starts loading `id` on a worker thread.
-    pub fn dispatch<A: Asset>(&mut self, loader: Arc<dyn AssetLoader<Asset = A>>, id: AssetId) {
+    pub(crate) fn dispatch<A: Asset>(
+        &mut self,
+        loader: Arc<dyn AssetLoader<Asset = A>>,
+        id: AssetId,
+    ) {
         // Created here so the primary file's timestamp is taken before loading starts.
         let context = self.context(id.clone());
         let sender = self.sender.clone();

@@ -1,12 +1,12 @@
 use rust_game_engine::{
     AnimationController, AnimationEvent, Application, ApplicationResult, AssetEvent, AssetManager,
-    Atlas, BodyKind, Camera2d, CameraRenderMode, Character, Collider, CollisionEvent,
-    CollisionEventKind, CollisionWorld, CompositeAnimator, Direction, DrawOptions, Engine,
-    EngineConfig, Entity, EntityAnimationEvent, EventCursor, Grid, GridCoord, Input, InputContext,
-    KeyCode, LoadedMap, MovementConfig, MovementInput, Rectangle, RenderScene, RenderSpace,
-    Schedule, ScheduleError, Sprite, SpriteLayer, Stage, SystemConfig, SystemResult, TextureFilter,
-    TileCollision, TileDefinition, TileId, TileProperties, Tilemap, Tileset, Time, Transform2d,
-    Vec2, World, animation_system, asset_system, collision_system, movement_animation_system,
+    Atlas, BodyKind, BuildError, Camera2d, CameraRenderMode, Character, Collider, CollisionEvent,
+    CollisionEventKind, CollisionWorld, CompositeAnimator, DefaultPlugins, Direction, DrawOptions,
+    Engine, EngineBuilder, EngineConfig, Entity, EntityAnimationEvent, EventCursor, Game, Grid,
+    GridCoord, Input, InputContext, KeyCode, LoadedMap, MovementConfig, MovementInput, Phase,
+    Plugin, Rectangle, RenderScene, RenderSpace, SceneDescriptor, SceneManager, Sprite,
+    SpriteLayer, Stage, SystemConfig, SystemResult, TextureFilter, TileCollision, TileDefinition,
+    TileId, TileProperties, Tilemap, Tileset, Time, Transform2d, Transition, Vec2, World,
 };
 use std::error::Error;
 use std::io;
@@ -15,6 +15,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 const PLAYER_CONTEXT: &str = "sandbox_player";
+const MEADOW: &str = "meadow";
+const CAVE: &str = "cave";
 
 // A custom gameplay event: something asked the player to wave.
 #[derive(Debug, Clone, Copy)]
@@ -34,99 +36,113 @@ struct Sandbox {
     objects: World,
     object_root: Entity,
     object_mode: bool,
-    player_world: World,
+    // The assembled engine: its world holds the player and the current scene's
+    // entities, plus the asset manager, collision world, and event queues.
+    game: Game,
     player: Entity,
     player_enabled: bool,
     collision_mode: bool,
-    // Both schedules operate on `player_world`, whose resources hold the
-    // asset manager, the collision world, and the event queues.
-    fixed_schedule: Schedule,
-    frame_schedule: Schedule,
 }
 
-// Builds the systems the sandbox runs. The fixed schedule updates collisions;
-// the per-frame schedule owns event lifetimes and drives the animation.
-fn build_schedules(player: Entity) -> Result<(Schedule, Schedule), ScheduleError> {
-    let mut fixed = Schedule::new();
-    fixed.add_system(SystemConfig::new("collisions", collision_system).stage(Stage::PostUpdate))?;
+// Everything specific to this sandbox lives in a plugin, so the engine
+// itself stays generic: it adds the wave event and system, the event logger,
+// and the player's input bindings.
+struct SandboxPlugin;
 
-    let mut frame = Schedule::new().updates_events(true);
-    // Finish background loads and hot reloads before anything reads assets.
-    frame.add_system(SystemConfig::new("assets", asset_system).stage(Stage::First))?;
-    // `move` copies the cursor and player into the closure, which keeps them
-    // between runs because the closure is FnMut.
-    let mut wave_cursor = EventCursor::<WaveRequested>::new();
-    frame.add_system(
-        SystemConfig::new("wave", move |world: &mut World| -> SystemResult {
-            let requested = world
-                .events::<WaveRequested>()?
-                .read(&mut wave_cursor)
-                .count()
-                > 0;
-            if requested {
-                let facing = world
-                    .get::<Character>(player)
-                    .ok_or("the player has no Character")?
-                    .facing();
-                world
-                    .get_mut::<CompositeAnimator>(player)
-                    .ok_or("the player has no animator")?
-                    .base_mut()
-                    .play("wave", facing)?;
-            }
-            Ok(())
-        })
-        .stage(Stage::PreUpdate),
-    )?;
-    frame.add_system(SystemConfig::new(
-        "movement_animation",
-        movement_animation_system,
-    ))?;
-    frame.add_system(SystemConfig::new("animate", animation_system).after("movement_animation"))?;
-    let mut collision_cursor = EventCursor::<CollisionEvent>::new();
-    let mut animation_cursor = EventCursor::<EntityAnimationEvent>::new();
-    let mut asset_cursor = EventCursor::<AssetEvent>::new();
-    frame.add_system(
-        SystemConfig::new("log_events", move |world: &mut World| -> SystemResult {
-            for event in world
-                .events::<CollisionEvent>()?
-                .read(&mut collision_cursor)
-            {
-                let verb = match event.kind {
-                    CollisionEventKind::Enter => "entered",
-                    CollisionEventKind::Exit => "left",
-                };
-                log::info!(
-                    "Collision {verb}: {:?} and {:?} (trigger: {})",
-                    event.a,
-                    event.b,
-                    event.trigger
-                );
-            }
-            for event in world.events::<AssetEvent>()?.read(&mut asset_cursor) {
-                log::info!("Asset {:?}: {}", event.kind, event.id);
-            }
-            for event in world
-                .events::<EntityAnimationEvent>()?
-                .read(&mut animation_cursor)
-            {
-                match &event.event {
-                    AnimationEvent::Frame { name, .. } => {
-                        log::debug!("Animation event: {name}");
+impl Plugin for SandboxPlugin {
+    fn name(&self) -> &str {
+        "sandbox"
+    }
+
+    fn build(&self, builder: &mut EngineBuilder) -> Result<(), BuildError> {
+        install_player_bindings(builder.config_mut());
+        builder.register_event::<WaveRequested>();
+        // `move` copies the cursor into the closure, which keeps it between
+        // runs because the closure is FnMut.
+        let mut wave_cursor = EventCursor::<WaveRequested>::new();
+        builder.add_system(
+            Phase::Frame,
+            SystemConfig::new("wave", move |world: &mut World| -> SystemResult {
+                let requested = world
+                    .events::<WaveRequested>()?
+                    .read(&mut wave_cursor)
+                    .count()
+                    > 0;
+                if requested {
+                    // No entity is captured: the system finds every character
+                    // that has an animator.
+                    let entities: Vec<Entity> = world.entities().collect();
+                    for entity in entities {
+                        let Some(character) = world.get::<Character>(entity) else {
+                            continue;
+                        };
+                        let facing = character.facing();
+                        if let Some(animator) = world.get_mut::<CompositeAnimator>(entity) {
+                            animator.base_mut().play("wave", facing)?;
+                        }
                     }
-                    AnimationEvent::Finished => log::info!("Animation finished"),
-                    AnimationEvent::Looped => {}
                 }
-            }
-            Ok(())
-        })
-        .stage(Stage::PostUpdate),
-    )?;
-    Ok((fixed, frame))
+                Ok(())
+            })
+            .stage(Stage::PreUpdate),
+        )?;
+        let mut collision_cursor = EventCursor::<CollisionEvent>::new();
+        let mut animation_cursor = EventCursor::<EntityAnimationEvent>::new();
+        let mut asset_cursor = EventCursor::<AssetEvent>::new();
+        builder.add_system(
+            Phase::Frame,
+            SystemConfig::new("log_events", move |world: &mut World| -> SystemResult {
+                for event in world
+                    .events::<CollisionEvent>()?
+                    .read(&mut collision_cursor)
+                {
+                    let verb = match event.kind {
+                        CollisionEventKind::Enter => "entered",
+                        CollisionEventKind::Exit => "left",
+                    };
+                    log::info!(
+                        "Collision {verb}: {:?} and {:?} (trigger: {})",
+                        event.a,
+                        event.b,
+                        event.trigger
+                    );
+                }
+                for event in world.events::<AssetEvent>()?.read(&mut asset_cursor) {
+                    log::info!("Asset {:?}: {}", event.kind, event.id);
+                }
+                for event in world
+                    .events::<EntityAnimationEvent>()?
+                    .read(&mut animation_cursor)
+                {
+                    match &event.event {
+                        AnimationEvent::Frame { name, .. } => {
+                            log::debug!("Animation event: {name}");
+                        }
+                        AnimationEvent::Finished => log::info!("Animation finished"),
+                        AnimationEvent::Looped => {}
+                    }
+                }
+                Ok(())
+            })
+            .stage(Stage::PostUpdate),
+        )?;
+        Ok(())
+    }
 }
 
 impl Sandbox {
     fn new(atlas: &Atlas, asset_root: &Path) -> Result<Self, Box<dyn Error>> {
+        let config = EngineConfig {
+            asset_root: asset_root.to_owned(),
+            ..EngineConfig::default()
+        };
+        Self::with_config(atlas, config)
+    }
+
+    fn with_config(atlas: &Atlas, config: EngineConfig) -> Result<Self, Box<dyn Error>> {
+        let asset_root = config.asset_root.clone();
+        let asset_root = asset_root.as_path();
+
         let mut flower = Sprite::new(atlas.texture().clone());
         flower.region = atlas.region("flower")?;
         flower.position = [-0.5, -0.7];
@@ -196,21 +212,29 @@ impl Sandbox {
             objects.set_parent(child, Some(object_root))?;
         }
         // The player is one entity whose behavior comes entirely from its components.
-        let mut player_world = World::new();
+        // The engine is assembled from plugins; the sandbox's own wiring is one of them.
+        let mut builder = EngineBuilder::new(config);
+        builder.add_plugin(DefaultPlugins {
+            collision_cell_size: 16.0,
+        })?;
+        builder.add_plugin(SandboxPlugin)?;
+        let mut game = builder.build();
+        {
+            let world = game.world_mut();
+            let mut assets = world.resource_mut::<AssetManager>()?;
+            // Edit an asset file while the sandbox runs and it reloads itself.
+            assets.set_hot_reload(Some(Duration::from_millis(500)));
+            let mut scenes = world.resource_mut::<SceneManager>()?;
+            scenes.register(MEADOW, SceneDescriptor::file("scenes/meadow.toml"))?;
+            scenes.register(CAVE, SceneDescriptor::file("scenes/cave.toml"))?;
+        }
+        // The player is one entity whose behavior comes entirely from its components.
+        let player_world = game.world_mut();
         let player = player_world.spawn_object(Transform2d {
             position: Vec2::new(0.0, -30.0),
             ..Transform2d::default()
         })?;
         // Animations are described by TOML files; the hat is a synchronized overlay layer.
-        let mut assets = AssetManager::new(asset_root);
-        // Edit an asset file while the sandbox runs and it reloads itself.
-        assets.set_hot_reload(Some(Duration::from_millis(500)));
-        player_world.insert_resource(assets);
-        player_world.register_event::<AssetEvent>();
-        player_world.insert_resource(CollisionWorld::new(16.0)?);
-        player_world.register_event::<CollisionEvent>();
-        player_world.register_event::<EntityAnimationEvent>();
-        player_world.register_event::<WaveRequested>();
         let (player_set, hat_set) = {
             let mut assets = player_world.resource_mut::<AssetManager>()?;
             (
@@ -254,7 +278,17 @@ impl Sandbox {
                 ..Collider::new(Vec2::ZERO, Vec2::splat(20.0))?
             },
         )?;
-        let (fixed_schedule, frame_schedule) = build_schedules(player)?;
+        // Persistent entities survive scene switches; everything else is scene-owned.
+        player_world.mark_persistent(player)?;
+        player_world.mark_persistent(zone)?;
+        let layer_entities: Vec<Entity> = player_world.children(player).to_vec();
+        for layer in layer_entities {
+            player_world.mark_persistent(layer)?;
+        }
+        game.world_mut()
+            .resource_scope::<SceneManager, _>(|world, scenes| {
+                scenes.switch_now(world, MEADOW)
+            })??;
         Ok(Self {
             rectangle: Rectangle {
                 position: [0.5, 0.0],
@@ -273,29 +307,32 @@ impl Sandbox {
             objects,
             object_root,
             object_mode: false,
-            player_world,
+            game,
             player,
             player_enabled: false,
             collision_mode: false,
-            fixed_schedule,
-            frame_schedule,
         })
     }
 
+    fn player_world(&self) -> &World {
+        self.game.world()
+    }
+
     fn character(&self) -> &Character {
-        self.player_world
+        self.player_world()
             .get::<Character>(self.player)
             .expect("player has a Character component")
     }
 
     fn animator(&self) -> &CompositeAnimator {
-        self.player_world
+        self.player_world()
             .get::<CompositeAnimator>(self.player)
             .expect("player has a CompositeAnimator component")
     }
 
     fn animator_mut(&mut self) -> &mut CompositeAnimator {
-        self.player_world
+        self.game
+            .world_mut()
             .get_mut::<CompositeAnimator>(self.player)
             .expect("player has a CompositeAnimator component")
     }
@@ -304,7 +341,7 @@ impl Sandbox {
     // keeping the entity where it is.
     fn set_player_enabled(&mut self, enabled: bool) -> ApplicationResult {
         let config = self.character().config();
-        self.player_world.add_character(self.player, config)?;
+        self.game.world_mut().add_character(self.player, config)?;
         self.player_enabled = enabled;
         log::info!("Player enabled: {enabled}");
         Ok(())
@@ -313,20 +350,35 @@ impl Sandbox {
     // Runs the per-frame schedule with the engine's clock lent to the world as
     // a resource, so systems can read `Time` like any other resource.
     fn run_frame_systems(&mut self, time: &mut Time) -> ApplicationResult {
-        // Borrowing two fields separately lets the world and schedule be used together.
-        let Self {
-            player_world,
-            frame_schedule,
-            ..
-        } = self;
-        player_world.lend_resource(time, |world| frame_schedule.run(world))?;
+        self.game.run_frame_with_time(time)?;
         Ok(())
     }
 
     // Runs the collision system; it sends enter/exit events that the frame
     // schedule's logger reads.
     fn refresh_collisions(&mut self) -> ApplicationResult {
-        self.fixed_schedule.run(&mut self.player_world)?;
+        self.game.run_fixed_bare()?;
+        Ok(())
+    }
+
+    // Fades between the two scenes. The player persists across the switch.
+    fn switch_scene(&mut self) -> ApplicationResult {
+        let world = self.game.world();
+        let mut scenes = world.resource_mut::<SceneManager>()?;
+        let target = if scenes.current().is_some_and(|id| id.as_str() == MEADOW) {
+            CAVE
+        } else {
+            MEADOW
+        };
+        scenes.request(
+            target,
+            Transition::Fade {
+                out: Duration::from_millis(400),
+                into: Duration::from_millis(400),
+                color: [0.0, 0.0, 0.0],
+            },
+        )?;
+        log::info!("Switching to scene {target}");
         Ok(())
     }
 
@@ -379,7 +431,7 @@ impl Sandbox {
             self.objects.draw_sprites(scene)?;
         }
         if self.camera_mode && self.player_enabled {
-            self.player_world.draw_sprites(scene)?;
+            self.game.world().draw_sprites(scene)?;
             if self.collision_mode {
                 let debug = DrawOptions {
                     layer: 100,
@@ -393,10 +445,30 @@ impl Sandbox {
                         debug,
                     )?;
                 }
-                self.player_world
+                self.game
+                    .world()
                     .resource::<CollisionWorld>()?
                     .draw_debug(scene, debug)?;
             }
+        }
+        // A scene transition fades a full-screen rectangle in and out.
+        if self.camera_mode
+            && let Some(color) = self.game.world().resource::<SceneManager>()?.fade_color()
+        {
+            let overlay = DrawOptions {
+                space: RenderSpace::Screen,
+                layer: 1000,
+                ..DrawOptions::default()
+            };
+            scene.draw_filled_rectangle(
+                Rectangle {
+                    position: [160.0, 90.0],
+                    size: [320.0, 180.0],
+                    rotation: 0.0,
+                },
+                color,
+                overlay,
+            )?;
         }
         if self.camera_mode {
             let hud = DrawOptions {
@@ -470,6 +542,9 @@ impl Application for Sandbox {
             self.tilemap.set_layer_visible(self.detail_layer, visible)?;
             log::info!("Tilemap detail layer visible: {visible}");
         }
+        if self.camera_mode && input.key_pressed(KeyCode::KeyN) && self.player_enabled {
+            self.switch_scene()?;
+        }
         if self.camera_mode && self.player_enabled {
             if input.key_pressed(KeyCode::KeyH) {
                 let enabled = !self.animator().layers()[0].enabled;
@@ -477,7 +552,7 @@ impl Application for Sandbox {
                 log::info!("Hat layer: {enabled}");
             }
             if input.key_pressed(KeyCode::KeyF) {
-                self.player_world.send_event(WaveRequested)?;
+                self.game.world().send_event(WaveRequested)?;
             }
             self.run_frame_systems(time)?;
         }
@@ -525,7 +600,7 @@ impl Application for Sandbox {
         }
         let movement = MovementInput::from_actions(input, PLAYER_CONTEXT)?;
         if self.collision_mode {
-            self.player_world.fixed_update_character_with_tiles(
+            self.game.world_mut().fixed_update_character_with_tiles(
                 self.player,
                 movement,
                 time.fixed_delta(),
@@ -533,8 +608,11 @@ impl Application for Sandbox {
             )?;
             self.refresh_collisions()?;
         } else {
-            self.player_world
-                .fixed_update_character(self.player, movement, time.fixed_delta())?;
+            self.game.world_mut().fixed_update_character(
+                self.player,
+                movement,
+                time.fixed_delta(),
+            )?;
         }
         Ok(())
     }
@@ -635,7 +713,7 @@ mod tests {
         // because a single Time frame is clamped to MAX_STEP.
         fn update_player_animation(&mut self, delta: Duration, wave: bool) -> ApplicationResult {
             if wave {
-                self.player_world.send_event(WaveRequested)?;
+                self.game.world().send_event(WaveRequested)?;
             }
             let mut remaining = delta;
             loop {
@@ -651,7 +729,7 @@ mod tests {
         }
 
         fn player_touching(&self) -> bool {
-            let collisions = self.player_world.resource::<CollisionWorld>().unwrap();
+            let collisions = self.player_world().resource::<CollisionWorld>().unwrap();
             !collisions.touching(self.player).is_empty()
         }
     }
@@ -849,11 +927,12 @@ mod tests {
         sandbox.set_player_enabled(true).unwrap();
         let input = MovementInput::new(Vec2::X, Vec2::X, false).unwrap();
         sandbox
-            .player_world
+            .game
+            .world_mut()
             .fixed_update_character(sandbox.player, input, Duration::from_secs_f32(1.0 / 60.0))
             .unwrap();
         let before = sandbox
-            .player_world
+            .player_world()
             .get::<Transform2d>(sandbox.player)
             .unwrap()
             .position;
@@ -863,7 +942,8 @@ mod tests {
             .draw_scene(&mut moving_scene, Duration::ZERO)
             .unwrap();
         sandbox
-            .player_world
+            .game
+            .world_mut()
             .fixed_update_character(
                 sandbox.player,
                 MovementInput::new(Vec2::ZERO, Vec2::ZERO, false).unwrap(),
@@ -877,7 +957,7 @@ mod tests {
         assert_eq!(moving_scene, stopped_scene);
         assert_eq!(
             sandbox
-                .player_world
+                .player_world()
                 .get::<Transform2d>(sandbox.player)
                 .unwrap()
                 .position,
@@ -902,7 +982,8 @@ mod tests {
         for _ in 0..10 {
             let input = MovementInput::new(Vec2::X, Vec2::X, false).unwrap();
             sandbox
-                .player_world
+                .game
+                .world_mut()
                 .fixed_update_character(sandbox.player, input, Duration::from_secs_f32(1.0 / 60.0))
                 .unwrap();
         }
@@ -930,11 +1011,11 @@ mod tests {
         assert_eq!(sandbox.animator().base().state(), "walk");
 
         let hat = sandbox
-            .player_world
+            .player_world()
             .get::<rust_game_engine::AnimationLayers>(sandbox.player)
             .unwrap()
             .entities()[0];
-        assert!(sandbox.player_world.world_visible(hat).unwrap());
+        assert!(sandbox.player_world().world_visible(hat).unwrap());
         sandbox
             .animator_mut()
             .set_layer_enabled("hat", false)
@@ -942,7 +1023,7 @@ mod tests {
         sandbox
             .update_player_animation(Duration::from_millis(10), false)
             .unwrap();
-        assert!(!sandbox.player_world.world_visible(hat).unwrap());
+        assert!(!sandbox.player_world().world_visible(hat).unwrap());
     }
 
     #[test]
@@ -960,7 +1041,8 @@ mod tests {
             let input = MovementInput::new(direction, direction, true).unwrap();
             for _ in 0..240 {
                 sandbox
-                    .player_world
+                    .game
+                    .world_mut()
                     .fixed_update_character_with_tiles(
                         sandbox.player,
                         input,
@@ -982,6 +1064,48 @@ mod tests {
         assert!(
             sandbox.player_touching(),
             "walking left should enter the trigger zone"
+        );
+    }
+
+    #[test]
+    fn scenes_swap_their_entities_while_the_player_persists() {
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("assets");
+        let atlas = Atlas::load(assets.join("sprites.toml")).unwrap();
+        let mut sandbox = Sandbox::new(&atlas, &assets).unwrap();
+        let before = sandbox.player_world().entity_count();
+        let current = |sandbox: &Sandbox| {
+            sandbox
+                .player_world()
+                .resource::<SceneManager>()
+                .unwrap()
+                .current()
+                .map(|id| id.as_str().to_owned())
+        };
+        assert_eq!(current(&sandbox).as_deref(), Some(MEADOW));
+
+        sandbox
+            .game
+            .world_mut()
+            .resource_scope::<SceneManager, _>(|world, scenes| scenes.switch_now(world, CAVE))
+            .unwrap()
+            .unwrap();
+        assert_eq!(current(&sandbox).as_deref(), Some(CAVE));
+        // The meadow has 4 entities (a cluster with 2 children, plus a flower);
+        // the cave has 3 gems.
+        assert_eq!(sandbox.player_world().entity_count(), before - 4 + 3);
+        assert!(sandbox.player_world().is_alive(sandbox.player));
+        assert!(sandbox.player_world().has::<Character>(sandbox.player));
+
+        sandbox.switch_scene().unwrap();
+        assert!(
+            sandbox
+                .player_world()
+                .resource::<SceneManager>()
+                .unwrap()
+                .is_transitioning()
         );
     }
 

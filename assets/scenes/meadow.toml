@@ -1,0 +1,9 @@
+[[entities]]
+prefab = "prefabs/cluster.toml"
+[entities.components.transform]
+position = [40.0, 30.0]
+
+[[entities]]
+prefab = "prefabs/flower.toml"
+[entities.components.transform]
+position = [-50.0, 30.0]

@@ -44,7 +44,11 @@ pub(super) struct Command {
 }
 
 impl Command {
-    pub fn new(sprite: Sprite, options: DrawOptions, primitive: bool) -> Result<Self, SpriteError> {
+    pub(crate) fn new(
+        sprite: Sprite,
+        options: DrawOptions,
+        primitive: bool,
+    ) -> Result<Self, SpriteError> {
         sprite.validate()?;
         if let Some(origin) = options.sort_origin {
             if !origin.iter().all(|value| value.is_finite()) {
@@ -65,7 +69,7 @@ impl Command {
         })
     }
 
-    pub fn sort_y(&self) -> f32 {
+    pub(crate) fn sort_y(&self) -> f32 {
         if let Some(y) = self.sort_y_override {
             return y;
         }
@@ -88,7 +92,7 @@ pub(super) struct CommandQueue {
 }
 
 impl CommandQueue {
-    pub fn ordered(&self) -> Vec<&Command> {
+    pub(crate) fn ordered(&self) -> Vec<&Command> {
         let mut commands: Vec<_> = self.commands.iter().collect();
         // `sort_by` is stable: equal keys retain their submission order.
         commands.sort_by(|a, b| {

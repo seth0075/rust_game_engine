@@ -1,0 +1,10 @@
+# A parent with two flower children; child positions are relative to the parent.
+[[children]]
+prefab = "prefabs/flower.toml"
+[children.components.transform]
+position = [-10.0, 0.0]
+
+[[children]]
+prefab = "prefabs/flower.toml"
+[children.components.transform]
+position = [10.0, 0.0]

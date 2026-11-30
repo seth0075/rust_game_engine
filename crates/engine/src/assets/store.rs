@@ -54,7 +54,7 @@ pub(super) struct Store<A: Asset> {
 }
 
 impl<A: Asset> Store<A> {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             loader: None,
             fallback: None,

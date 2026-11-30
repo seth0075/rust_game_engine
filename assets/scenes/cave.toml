@@ -1,0 +1,14 @@
+[[entities]]
+prefab = "prefabs/gem.toml"
+[entities.components.transform]
+position = [30.0, 30.0]
+
+[[entities]]
+prefab = "prefabs/gem.toml"
+[entities.components.transform]
+position = [-30.0, 40.0]
+
+[[entities]]
+prefab = "prefabs/gem.toml"
+[entities.components.transform]
+position = [0.0, 50.0]

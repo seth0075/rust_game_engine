@@ -1,4 +1,12 @@
 //! A starting point for the game engine.
+//!
+//! # Public and internal modules
+//!
+//! Every module is private. Only the items re-exported from this file with
+//! `pub use`, plus the [`prelude`], are public API; everything else is an
+//! implementation detail that may change. The `unreachable_pub` lint below
+//! enforces this: a `pub` item that cannot be reached from outside is an error.
+#![deny(unreachable_pub)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -6,6 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 mod animation;
+mod app;
 mod application;
 mod assets;
 mod camera;
@@ -17,6 +26,7 @@ mod input;
 mod map;
 mod movement;
 mod object;
+mod scene;
 mod sprite;
 mod system;
 mod tilemap;
@@ -26,6 +36,10 @@ pub use animation::{
     AnimationClip, AnimationController, AnimationError, AnimationEvent, AnimationFrame,
     AnimationLayers, AnimationSet, AnimationState, Animator, CompositeAnimator, LayerFrame,
     SpriteLayer,
+};
+pub use app::{
+    AnimationPlugin, AssetPlugin, BuildError, CollisionPlugin, DefaultPlugins, EngineBuilder, Game,
+    Phase, Plugin, ScenePlugin,
 };
 pub use application::{Application, ApplicationError, ApplicationResult};
 pub use assets::{
@@ -60,6 +74,11 @@ pub use movement::{
     Character, Direction, MovementConfig, MovementError, MovementInput, MovementState,
 };
 pub use object::{Children, ObjectError, Parent, RenderLayer, Transform2d, Visibility};
+pub use scene::{
+    Persistent, Prefab, PrefabRegistry, Scene, SceneChanged, SceneContext, SceneDef,
+    SceneDescriptor, SceneError, SceneId, SceneManager, Transition, WorldEntity, WorldId, Worlds,
+    scene_system,
+};
 pub use sprite::{Atlas, Sprite, SpriteError, Texture, TextureFilter, TextureRegion};
 pub use system::{
     EntityAnimationEvent, Schedule, ScheduleError, Stage, System, SystemConfig, SystemError,
@@ -74,6 +93,16 @@ pub use time::{
     Cooldown, FIXED_DELTA, MAX_FIXED_UPDATES, MAX_FRAME_DELTA, Time, TimeError, Timer, interpolate,
 };
 pub use window::{Engine, WindowHandle, WindowState, run};
+
+/// The items most games need, for a single `use rust_game_engine::prelude::*;`.
+pub mod prelude {
+    pub use crate::{
+        Application, ApplicationResult, Character, Collider, Component, DefaultPlugins,
+        EngineBuilder, EngineConfig, Entity, Game, Input, Persistent, Phase, Plugin, Prefab,
+        PrefabRegistry, Query, Scene, SceneContext, SceneDescriptor, SceneManager, Schedule,
+        Sprite, Stage, SystemConfig, SystemResult, Time, Transform2d, Transition, Vec2, World,
+    };
+}
 
 /// Errors produced by the engine.
 ///
