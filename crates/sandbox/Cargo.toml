@@ -7,3 +7,4 @@ edition = "2024"
 env_logger = "0.11"
 log = "0.4"
 rust_game_engine = { path = "../engine" }
+gameplay = { path = "../gameplay" }

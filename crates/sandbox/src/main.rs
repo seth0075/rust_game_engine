@@ -58,6 +58,10 @@ struct Sandbox {
     action_cursor: EventCursor<UiAction>,
     // Set when update already ran the UI frame, so render does not repeat it.
     ui_frame_ran: bool,
+    // Items demo: V eats one healing flower from this stack.
+    inventory_panels: Vec<gameplay::PanelId>,
+    inventory_mode: bool,
+    item_cursor: EventCursor<gameplay::ItemEffectApplied>,
 }
 
 // Everything specific to this sandbox lives in a plugin, so the engine
@@ -244,6 +248,10 @@ impl Sandbox {
             collision_cell_size: 16.0,
         })?;
         builder.add_plugin(SandboxPlugin)?;
+        let mut items = gameplay::ItemRegistry::new();
+        items.load_file(asset_root.join("items.toml"))?;
+        builder.add_plugin(gameplay::ItemsPlugin::new(items))?;
+        builder.add_plugin(gameplay::InventoryPlugin)?;
         let mut game = builder.build();
         // The controls screen should list only the player's bindings.
         game.world().resource_mut::<MenuConfig>()?.controls_contexts = vec![PLAYER_CONTEXT.into()];
@@ -366,6 +374,7 @@ impl Sandbox {
             let dialog = ui.add_dialog("Dialog", "A modal dialog.", &["OK", "Cancel"])?;
             (panel, (button, dialog.root))
         };
+        let inventory_panels = Self::build_inventory_demo(&mut game, player, font, asset_root)?;
         Ok(Self {
             rectangle: Rectangle {
                 position: [0.5, 0.0],
@@ -397,6 +406,9 @@ impl Sandbox {
             menu_mode: false,
             action_cursor: EventCursor::new(),
             ui_frame_ran: false,
+            inventory_panels,
+            inventory_mode: false,
+            item_cursor: EventCursor::new(),
             collision_mode: false,
         })
     }
@@ -459,6 +471,116 @@ impl Sandbox {
             },
         )?;
         log::info!("Switching to scene {target}");
+        Ok(())
+    }
+
+    // Gives the player a backpack, worn-item slots and a hotbar, spawns a
+    // chest, and builds the (initially hidden) inventory panels.
+    fn build_inventory_demo(
+        game: &mut Game,
+        player: Entity,
+        font: FontId,
+        asset_root: &Path,
+    ) -> Result<Vec<gameplay::PanelId>, Box<dyn Error>> {
+        let world = game.world_mut();
+        let mut sprites = gameplay::ItemSprites::new();
+        sprites.load(asset_root, "sprites.toml")?;
+        world.insert_resource(sprites);
+        world.insert(player, gameplay::Inventory::new(12))?;
+        world.insert(player, gameplay::EquipmentInventory::new(&["neck"]))?;
+        world.insert(player, gameplay::Hotbar::first(4))?;
+        let chest = gameplay::spawn_container(world, "Chest", 6)?;
+        // Without this the chest would be destroyed on the next scene switch.
+        world.mark_persistent(chest)?;
+        let backpack = gameplay::InventoryRef::backpack(player);
+        for (id, quantity) in [
+            ("food.healing_flower", 3),
+            ("tool.hoe", 1),
+            ("resource.gem", 5),
+        ] {
+            gameplay::with_registry(world, |world, registry| {
+                let stack = registry.create_stack(id, quantity)?;
+                gameplay::with_inventory(world, backpack, |inventory| {
+                    inventory.add(registry, stack)
+                })??;
+                Ok::<_, gameplay::InventoryError>(())
+            })??;
+        }
+        let mut panels = gameplay::InventoryUi::new(gameplay::InventoryUiStyle::new(font));
+        let ids = vec![
+            panels.add_panel(
+                world,
+                gameplay::PanelSpec::new(backpack)
+                    .hotbar()
+                    .title("Hotbar")
+                    .placement(Placement::anchored(
+                        Anchor::BOTTOM,
+                        Anchor::BOTTOM,
+                        [0.0, -6.0],
+                    )),
+            )?,
+            panels.add_panel(
+                world,
+                gameplay::PanelSpec::new(backpack)
+                    .columns(4)
+                    .title("Backpack")
+                    .placement(Placement::anchored(Anchor::LEFT, Anchor::LEFT, [6.0, 0.0])),
+            )?,
+            panels.add_panel(
+                world,
+                gameplay::PanelSpec::new(gameplay::InventoryRef::equipment(player))
+                    .title("Worn")
+                    .placement(Placement::anchored(
+                        Anchor::CENTER,
+                        Anchor::CENTER,
+                        [0.0, 0.0],
+                    )),
+            )?,
+            panels.add_panel(
+                world,
+                gameplay::PanelSpec::new(gameplay::InventoryRef::backpack(chest))
+                    .columns(3)
+                    .title("Chest")
+                    .placement(Placement::anchored(
+                        Anchor::RIGHT,
+                        Anchor::RIGHT,
+                        [-6.0, 0.0],
+                    )),
+            )?,
+        ];
+        for id in &ids {
+            panels.set_visible(world, *id, false)?;
+        }
+        world.insert_resource(panels);
+        Ok(ids)
+    }
+
+    // Shows or hides every inventory panel.
+    fn toggle_inventory(&mut self) -> ApplicationResult {
+        self.inventory_mode = !self.inventory_mode;
+        let world = self.game.world_mut();
+        let visible = self.inventory_mode;
+        let panels = world.resource::<gameplay::InventoryUi>()?;
+        for id in &self.inventory_panels {
+            panels.set_visible(world, *id, visible)?;
+        }
+        log::info!("Inventory panels: {visible}");
+        Ok(())
+    }
+
+    // Uses the hotbar's active item and logs the effects it reported.
+    fn use_flower(&mut self) -> ApplicationResult {
+        let player = self.player;
+        let world = self.game.world_mut();
+        match gameplay::use_active_item(world, player, None) {
+            Ok(_) => {
+                let effects = world.events::<gameplay::ItemEffectApplied>()?;
+                for applied in effects.read(&mut self.item_cursor) {
+                    log::info!("Item effect: {:?}", applied.effect);
+                }
+            }
+            Err(error) => log::info!("Cannot use the active item: {error}"),
+        }
         Ok(())
     }
 
@@ -767,6 +889,12 @@ impl Application for Sandbox {
                 .resource_mut::<Ui>()?
                 .set_visible(panel, self.ui_mode);
             log::info!("UI demo: {}", self.ui_mode);
+        }
+        if self.camera_mode && input.key_pressed(KeyCode::KeyE) {
+            self.toggle_inventory()?;
+        }
+        if self.camera_mode && input.key_pressed(KeyCode::KeyV) {
+            self.use_flower()?;
         }
         if self.camera_mode && input.key_pressed(KeyCode::KeyN) && self.player_enabled {
             self.switch_scene()?;

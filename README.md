@@ -3,6 +3,7 @@
 A minimal starting point for a game engine. The Cargo workspace contains:
 
 - `crates/engine`: the `rust_game_engine` library and its configuration.
+- `crates/gameplay`: reusable gameplay systems (items, inventory) built on the engine.
 - `crates/sandbox`: an executable that depends on the engine library.
 - `assets`: a shared place for future game assets.
 
@@ -943,6 +944,67 @@ screens, and bindings between game state and widgets.
   nothing is saved to disk; fade is the only transition; screens beneath a
   modal one stay visible; change detection compares values, not dirty flags;
   standard screens are built in code, not loaded from files.
+
+## Items and item definitions
+
+Gameplay systems live in the separate `crates/gameplay` crate (package
+`gameplay`), which depends on the engine; games that don't need items skip it.
+
+- **Definitions**: `ItemDefinition` has a stable `ItemId` (lowercase, digits,
+  `_`, `.`), name, description, sprite region, `ItemCategory`, tags, max stack,
+  `unique` flag, custom `Properties`, and an optional `ItemAction`.
+  `ItemRegistry::load_file` reads `[[items]]` tables (see `assets/items.toml`);
+  loading is all-or-nothing and rejects unknown keys and invalid values.
+  `validate_sprites` / `validate_prefabs` check references via your closures.
+- **Instances**: `ItemStack` references a definition by id and carries a
+  quantity and per-instance metadata. `merge` respects max stack and requires
+  the same item and equal metadata; `split` divides a stack. Unique items get
+  a `UniqueId` and never stack. Stacks are serde-serializable.
+- **Behavior**: actions are data (`consume`, `place`, `equip`, `custom`) run by
+  `ItemHandler`s in `ItemBehaviors`; register your own for custom names.
+  `can_use_item` validates; `use_item` validates, applies, decrements, and
+  sends `ItemUsed`, `ItemEffectApplied`, `ItemPlaced` or `ItemEquipped`.
+  Placing instantiates a prefab at the target (subject to `PlacementRules`);
+  equipping fills a slot in the `Equipment` component and returns the swapped
+  item.
+- **Setup**: `ItemsPlugin::new(registry)` installs everything.
+- **Sandbox**: with camera mode on, `V` eats a healing flower and logs the
+  effects.
+- **Limits**: effects are reported as events only (no built-in stats); item
+  files load from a path, not through `AssetManager` or hot reload; equip slots
+  are just names; the sandbox window was not run
+  for this chapter.
+
+## Inventory system
+
+Also in `crates/gameplay` (`InventoryPlugin`, which requires `ItemsPlugin`).
+
+- **Data**: `Inventory` is a fixed list of `Slot`s (empty or holding an
+  `ItemStack`) with lookup, counting (`count`, `contains`), `available_capacity`
+  and `can_fit`. It is an ECS component. `Slot`s can carry a `SlotRestriction`
+  (any, category, tag, equip slot).
+- **Operations**: `add` (fills stacks, then empty slots, returns leftovers),
+  `try_add` (all or nothing), `take`, `remove_item`, `swap`, `move_to`,
+  `merge_slots`, `split`, `sort`, `expand`, and `transaction`, which rolls back
+  every change if the closure fails.
+- **Many inventories**: `Container` entities (`spawn_container`),
+  `EquipmentInventory` (named restricted slots, used by the equip handler),
+  `transfer` / `move_between` across entities, and `InventoryChanged` events.
+- **Interface**: `InventoryUi` (a resource) builds `PanelSpec` panels of slot
+  widgets with icons (`ItemSprites`), quantities and tooltips. Click selects,
+  Shift+click quick-transfers to the next visible panel, right-click splits a
+  stack, and dragging moves, merges or swaps. Only changed slots are redrawn.
+- **Hotbar**: `Hotbar` references backpack slots; keys 1-0 and the scroll wheel
+  pick the active slot, and `use_active_item` uses it. `ItemVisuals` shows the
+  held and worn items as child sprites.
+- **Sandbox**: with camera mode on, `E` toggles the hotbar, backpack, worn
+  and chest panels; `V` uses the active hotbar item.
+- **Limits**: no keyboard or controller navigation of the inventory UI;
+  right-click splits into an empty slot of the same inventory rather than onto
+  the cursor; the quick-transfer target is simply the next visible panel;
+  `Equipment` and `EquipmentInventory` are separate mechanisms; held and worn
+  visuals are plain child sprites; the UI refreshes one frame late; the
+  sandbox window was not run.
 
 ## Game objects and transforms
 

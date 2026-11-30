@@ -1,0 +1,65 @@
+# Item definitions. Each [[items]] table defines one kind of item.
+# Sprite regions refer to regions in sprites.toml.
+
+[[items]]
+id = "resource.gem"
+name = "Gem"
+description = "A sparkling gem."
+category = "resource"
+tags = ["mineral", "valuable"]
+max_stack = 99
+sprite = { atlas = "sprites.toml", region = "gem" }
+properties = { sell_price = 100 }
+
+[[items]]
+id = "food.healing_flower"
+name = "Healing Flower"
+description = "Eat it to recover a little energy."
+category = "food"
+tags = ["edible", "plant"]
+max_stack = 20
+sprite = { atlas = "sprites.toml", region = "flower" }
+properties = { sell_price = 25 }
+[items.action]
+kind = "consume"
+effects = [
+    { effect = "modify", stat = "energy", amount = 20.0 },
+    { effect = "message", text = "You feel refreshed." },
+]
+
+[[items]]
+id = "furniture.flower_pot"
+name = "Flower Pot"
+description = "Place it anywhere you like."
+category = "furniture"
+tags = ["decoration"]
+max_stack = 10
+sprite = { atlas = "sprites.toml", region = "flower" }
+[items.action]
+kind = "place"
+prefab = "prefabs/flower.toml"
+
+[[items]]
+id = "equipment.crystal_charm"
+name = "Crystal Charm"
+description = "A one-of-a-kind charm."
+category = "equipment"
+tags = ["accessory"]
+unique = true
+max_stack = 1
+sprite = { atlas = "sprites.toml", region = "gem" }
+[items.action]
+kind = "equip"
+slot = "neck"
+
+[[items]]
+id = "tool.hoe"
+name = "Hoe"
+description = "Turns soil into farmland."
+category = "tool"
+tags = ["tool"]
+max_stack = 1
+properties = { durability = 100 }
+[items.action]
+kind = "custom"
+name = "till"
