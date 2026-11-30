@@ -25,7 +25,7 @@ pub const MAX_FIXED_UPDATES: usize = 5;
 ///
 /// The engine supplies this resource to application callbacks. Changes to
 /// pause or scale take effect at the start of the next frame.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Time {
     start: Instant,
     last_frame: Instant,
@@ -40,7 +40,9 @@ pub struct Time {
 }
 
 impl Time {
-    pub(crate) fn new(start: Instant) -> Self {
+    /// Creates a clock that started at `start`. The engine does this itself;
+    /// headless simulations and tests can create their own.
+    pub fn new(start: Instant) -> Self {
         Self {
             start,
             last_frame: start,
@@ -123,11 +125,12 @@ impl Time {
         Ok(())
     }
 
-    pub(crate) fn begin_frame(
-        &mut self,
-        now: Instant,
-        active_delta: Duration,
-    ) -> Result<(), TimeError> {
+    /// Starts a frame at wall-clock time `now`, admitting `active_delta` of
+    /// simulation time (clamped, then scaled, or zero while paused).
+    ///
+    /// The engine calls this once per frame; call it yourself only when
+    /// driving a clock manually.
+    pub fn begin_frame(&mut self, now: Instant, active_delta: Duration) -> Result<(), TimeError> {
         let real_elapsed = now.duration_since(self.start);
         let real_delta = now.duration_since(self.last_frame);
         let delta = if self.paused {

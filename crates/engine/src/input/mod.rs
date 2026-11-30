@@ -137,7 +137,7 @@ struct Transitions {
 /// Frame transitions are available to variable update and render. Fixed
 /// transitions are delivered only to the first fixed update that can receive
 /// them, even if a frame runs no fixed updates.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Input {
     config: InputConfig,
     focused: bool,

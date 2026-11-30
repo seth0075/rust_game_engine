@@ -5,12 +5,20 @@
 //! implements [`Component`]) stored in a [`World`], and behavior lives in
 //! ordinary functions that query the world.
 
+use std::any::TypeId;
+use std::cell::{Ref, RefCell, RefMut};
 use std::collections::HashMap;
 
+mod command;
+mod event;
 mod query;
+mod resource;
 mod storage;
 
+pub use command::{BoxedError, CommandBuffer, CommandError, EntityCommands};
+pub use event::{EventCursor, Events};
 pub use query::{Access, Binder, Driver, Query, ReadOnlyQuery, With, Without};
+pub use resource::{ResourceError, Resources};
 pub use storage::{ComponentRegistry, ErasedStorage, SparseSet};
 
 use query::{Slot, checked_accesses, drive};
@@ -151,11 +159,25 @@ impl Entities {
     }
 }
 
-/// Entities plus all of their components.
+/// Entities plus all of their components, global resources, events, and
+/// queued commands.
 #[derive(Debug, Default)]
 pub struct World {
     entities: Entities,
     components: ComponentRegistry,
+    resources: Resources,
+    // RefCell lets systems queue commands through a shared `&World`, for
+    // example from inside a query callback.
+    commands: RefCell<CommandBuffer>,
+    // One function per registered event type, so `update_events` can advance
+    // every queue without knowing the types.
+    event_updaters: HashMap<TypeId, fn(&Resources)>,
+}
+
+fn update_event_queue<E: 'static>(resources: &Resources) {
+    if let Ok(mut events) = resources.get_mut::<Events<E>>() {
+        events.update();
+    }
 }
 
 impl World {
@@ -254,6 +276,126 @@ impl World {
         } else {
             Err(EcsError::InvalidEntity(entity))
         }
+    }
+
+    /// Stores a global value, returning the previous value of that type.
+    pub fn insert_resource<T: 'static>(&mut self, value: T) -> Option<T> {
+        self.resources.insert(value)
+    }
+
+    /// Removes a global value.
+    pub fn remove_resource<T: 'static>(&mut self) -> Option<T> {
+        self.resources.remove::<T>()
+    }
+
+    /// Whether a global value of this type exists.
+    pub fn has_resource<T: 'static>(&self) -> bool {
+        self.resources.contains::<T>()
+    }
+
+    /// Borrows a resource for reading.
+    ///
+    /// Any number of readers may coexist. Fails with
+    /// [`ResourceError::Borrowed`] while the resource is borrowed for writing.
+    pub fn resource<T: 'static>(&self) -> Result<Ref<'_, T>, ResourceError> {
+        self.resources.get::<T>()
+    }
+
+    /// Borrows a resource for writing, even through a shared `&World`.
+    ///
+    /// Different resources can be written at once. Fails with
+    /// [`ResourceError::Borrowed`] if this one is already borrowed.
+    pub fn resource_mut<T: 'static>(&self) -> Result<RefMut<'_, T>, ResourceError> {
+        self.resources.get_mut::<T>()
+    }
+
+    /// Runs `f` with exclusive access to both a resource and the rest of the world.
+    ///
+    /// The resource is taken out of the world while `f` runs, so asking for
+    /// it again inside `f` reports it as missing.
+    pub fn resource_scope<T: 'static, R>(
+        &mut self,
+        f: impl FnOnce(&mut World, &mut T) -> R,
+    ) -> Result<R, ResourceError> {
+        let mut value = self
+            .resources
+            .remove::<T>()
+            .ok_or(ResourceError::Missing(std::any::type_name::<T>()))?;
+        let result = f(self, &mut value);
+        self.resources.insert(value);
+        Ok(result)
+    }
+
+    /// Makes a value owned by someone else, such as the engine's `Input`,
+    /// available as a resource while `f` runs.
+    ///
+    /// Changes `f` makes to the resource are visible in `value` afterwards.
+    /// The resource exists in the world only during the call unless one of
+    /// that type was already inserted (it is restored afterwards).
+    pub fn lend_resource<T: Clone + 'static, R>(
+        &mut self,
+        value: &mut T,
+        f: impl FnOnce(&mut World) -> R,
+    ) -> R {
+        let existed = self.resources.contains::<T>();
+        if !existed {
+            // A clone gives the world a slot to swap with; no data is lost
+            // because the swap below puts the original in the world.
+            self.resources.insert(value.clone());
+        }
+        self.resources.exchange(value);
+        let result = f(self);
+        self.resources.exchange(value);
+        if !existed {
+            self.resources.remove::<T>();
+        }
+        result
+    }
+
+    /// Creates the queue for events of type `E`. Safe to call repeatedly.
+    pub fn register_event<E: 'static>(&mut self) {
+        if !self.resources.contains::<Events<E>>() {
+            self.resources.insert(Events::<E>::new());
+        }
+        self.event_updaters
+            .insert(TypeId::of::<E>(), update_event_queue::<E>);
+    }
+
+    /// Sends an event. The type must have been registered with
+    /// [`register_event`](Self::register_event). Works through `&World`, so
+    /// events can be sent from inside queries.
+    pub fn send_event<E: 'static>(&self, event: E) -> Result<(), ResourceError> {
+        self.resources.get_mut::<Events<E>>()?.send(event);
+        Ok(())
+    }
+
+    /// Borrows the queue of `E` events; use [`Events::read`] with a cursor.
+    pub fn events<E: 'static>(&self) -> Result<Ref<'_, Events<E>>, ResourceError> {
+        self.resources.get::<Events<E>>()
+    }
+
+    /// Advances every registered event queue by one generation.
+    ///
+    /// Events survive two calls. [`Schedule`](crate::Schedule) calls this once
+    /// per run when asked to.
+    pub fn update_events(&mut self) {
+        for update in self.event_updaters.values() {
+            update(&self.resources);
+        }
+    }
+
+    /// The world's queue of deferred commands, which can be filled through a
+    /// shared `&World`. Fails if it is already borrowed.
+    pub fn commands(&self) -> Result<RefMut<'_, CommandBuffer>, ResourceError> {
+        self.commands
+            .try_borrow_mut()
+            .map_err(|_| ResourceError::Borrowed("CommandBuffer"))
+    }
+
+    /// Applies and empties the world's command queue.
+    pub fn apply_commands(&mut self) -> Result<usize, CommandError> {
+        let buffer = std::mem::take(self.commands.get_mut());
+        buffer.apply(self)
     }
 
     /// Calls `f` for every entity matching a read-only query.
@@ -368,5 +510,7 @@ impl World {
     }
 }
 
+#[cfg(test)]
+mod services_tests;
 #[cfg(test)]
 mod tests;

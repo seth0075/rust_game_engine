@@ -1,10 +1,12 @@
 use rust_game_engine::{
-    AnimationController, AnimationEvent, AnimationSet, Application, ApplicationResult, Atlas,
-    BodyKind, Camera2d, CameraRenderMode, Character, Collider, CollisionEventKind, CollisionWorld,
-    CompositeAnimator, Direction, DrawOptions, Engine, EngineConfig, Entity, Grid, GridCoord,
-    Input, InputContext, KeyCode, LoadedMap, MovementConfig, MovementInput, Rectangle, RenderScene,
-    RenderSpace, Sprite, SpriteLayer, TextureFilter, TileCollision, TileDefinition, TileId,
-    TileProperties, Tilemap, Tileset, Time, Transform2d, Vec2, World,
+    AnimationController, AnimationEvent, Application, ApplicationResult, AssetManager, Atlas,
+    BodyKind, Camera2d, CameraRenderMode, Character, Collider, CollisionEvent, CollisionEventKind,
+    CollisionWorld, CompositeAnimator, Direction, DrawOptions, Engine, EngineConfig, Entity,
+    EntityAnimationEvent, EventCursor, Grid, GridCoord, Input, InputContext, KeyCode, LoadedMap,
+    MovementConfig, MovementInput, Rectangle, RenderScene, RenderSpace, Schedule, ScheduleError,
+    Sprite, SpriteLayer, Stage, SystemConfig, SystemResult, TextureFilter, TileCollision,
+    TileDefinition, TileId, TileProperties, Tilemap, Tileset, Time, Transform2d, Vec2, World,
+    animation_system, collision_system, movement_animation_system,
 };
 use std::error::Error;
 use std::io;
@@ -13,6 +15,10 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 const PLAYER_CONTEXT: &str = "sandbox_player";
+
+// A custom gameplay event: something asked the player to wave.
+#[derive(Debug, Clone, Copy)]
+struct WaveRequested;
 
 struct Sandbox {
     rectangle: Rectangle,
@@ -31,8 +37,86 @@ struct Sandbox {
     player_world: World,
     player: Entity,
     player_enabled: bool,
-    collision_world: CollisionWorld,
     collision_mode: bool,
+    // Both schedules operate on `player_world`, whose resources hold the
+    // asset manager, the collision world, and the event queues.
+    fixed_schedule: Schedule,
+    frame_schedule: Schedule,
+}
+
+// Builds the systems the sandbox runs. The fixed schedule updates collisions;
+// the per-frame schedule owns event lifetimes and drives the animation.
+fn build_schedules(player: Entity) -> Result<(Schedule, Schedule), ScheduleError> {
+    let mut fixed = Schedule::new();
+    fixed.add_system(SystemConfig::new("collisions", collision_system).stage(Stage::PostUpdate))?;
+
+    let mut frame = Schedule::new().updates_events(true);
+    // `move` copies the cursor and player into the closure, which keeps them
+    // between runs because the closure is FnMut.
+    let mut wave_cursor = EventCursor::<WaveRequested>::new();
+    frame.add_system(
+        SystemConfig::new("wave", move |world: &mut World| -> SystemResult {
+            let requested = world
+                .events::<WaveRequested>()?
+                .read(&mut wave_cursor)
+                .count()
+                > 0;
+            if requested {
+                let facing = world
+                    .get::<Character>(player)
+                    .ok_or("the player has no Character")?
+                    .facing();
+                world
+                    .get_mut::<CompositeAnimator>(player)
+                    .ok_or("the player has no animator")?
+                    .base_mut()
+                    .play("wave", facing)?;
+            }
+            Ok(())
+        })
+        .stage(Stage::PreUpdate),
+    )?;
+    frame.add_system(SystemConfig::new(
+        "movement_animation",
+        movement_animation_system,
+    ))?;
+    frame.add_system(SystemConfig::new("animate", animation_system).after("movement_animation"))?;
+    let mut collision_cursor = EventCursor::<CollisionEvent>::new();
+    let mut animation_cursor = EventCursor::<EntityAnimationEvent>::new();
+    frame.add_system(
+        SystemConfig::new("log_events", move |world: &mut World| -> SystemResult {
+            for event in world
+                .events::<CollisionEvent>()?
+                .read(&mut collision_cursor)
+            {
+                let verb = match event.kind {
+                    CollisionEventKind::Enter => "entered",
+                    CollisionEventKind::Exit => "left",
+                };
+                log::info!(
+                    "Collision {verb}: {:?} and {:?} (trigger: {})",
+                    event.a,
+                    event.b,
+                    event.trigger
+                );
+            }
+            for event in world
+                .events::<EntityAnimationEvent>()?
+                .read(&mut animation_cursor)
+            {
+                match &event.event {
+                    AnimationEvent::Frame { name, .. } => {
+                        log::debug!("Animation event: {name}");
+                    }
+                    AnimationEvent::Finished => log::info!("Animation finished"),
+                    AnimationEvent::Looped => {}
+                }
+            }
+            Ok(())
+        })
+        .stage(Stage::PostUpdate),
+    )?;
+    Ok((fixed, frame))
 }
 
 impl Sandbox {
@@ -112,8 +196,18 @@ impl Sandbox {
             ..Transform2d::default()
         })?;
         // Animations are described by TOML files; the hat is a synchronized overlay layer.
-        let player_set = AnimationSet::load_shared(asset_root.join("player.toml"))?;
-        let hat_set = AnimationSet::load_shared(asset_root.join("hat.toml"))?;
+        player_world.insert_resource(AssetManager::new(asset_root));
+        player_world.insert_resource(CollisionWorld::new(16.0)?);
+        player_world.register_event::<CollisionEvent>();
+        player_world.register_event::<EntityAnimationEvent>();
+        player_world.register_event::<WaveRequested>();
+        let (player_set, hat_set) = {
+            let mut assets = player_world.resource_mut::<AssetManager>()?;
+            (
+                assets.animation_set("player.toml")?,
+                assets.animation_set("hat.toml")?,
+            )
+        };
         let controller = AnimationController::new(player_set, "idle", Direction::Down)?;
         let mut animator = CompositeAnimator::new(controller);
         animator.add_layer(SpriteLayer::new("hat", hat_set, 4))?;
@@ -150,6 +244,7 @@ impl Sandbox {
                 ..Collider::new(Vec2::ZERO, Vec2::splat(20.0))?
             },
         )?;
+        let (fixed_schedule, frame_schedule) = build_schedules(player)?;
         Ok(Self {
             rectangle: Rectangle {
                 position: [0.5, 0.0],
@@ -171,8 +266,9 @@ impl Sandbox {
             player_world,
             player,
             player_enabled: false,
-            collision_world: CollisionWorld::new(16.0)?,
             collision_mode: false,
+            fixed_schedule,
+            frame_schedule,
         })
     }
 
@@ -204,38 +300,23 @@ impl Sandbox {
         Ok(())
     }
 
-    // Plays the wave if requested, then runs the animation systems: pick the
-    // animation from movement, advance it, and copy frames onto the sprites.
-    fn update_player_animation(&mut self, delta: Duration, wave: bool) -> ApplicationResult {
-        if wave {
-            let facing = self.character().facing();
-            self.animator_mut().base_mut().play("wave", facing)?;
-        }
-        self.player_world.play_movement_animations()?;
-        for (_, event) in self.player_world.update_animations(delta)? {
-            match event {
-                AnimationEvent::Frame { name, .. } => log::debug!("Animation event: {name}"),
-                AnimationEvent::Finished => log::info!("Animation finished"),
-                AnimationEvent::Looped => {}
-            }
-        }
+    // Runs the per-frame schedule with the engine's clock lent to the world as
+    // a resource, so systems can read `Time` like any other resource.
+    fn run_frame_systems(&mut self, time: &mut Time) -> ApplicationResult {
+        // Borrowing two fields separately lets the world and schedule be used together.
+        let Self {
+            player_world,
+            frame_schedule,
+            ..
+        } = self;
+        player_world.lend_resource(time, |world| frame_schedule.run(world))?;
         Ok(())
     }
 
-    // Rebuilds collider boxes and logs trigger and contact changes.
+    // Runs the collision system; it sends enter/exit events that the frame
+    // schedule's logger reads.
     fn refresh_collisions(&mut self) -> ApplicationResult {
-        for event in self.collision_world.update(&self.player_world)? {
-            let verb = match event.kind {
-                CollisionEventKind::Enter => "entered",
-                CollisionEventKind::Exit => "left",
-            };
-            log::info!(
-                "Collision {verb}: {:?} and {:?} (trigger: {})",
-                event.a,
-                event.b,
-                event.trigger
-            );
-        }
+        self.fixed_schedule.run(&mut self.player_world)?;
         Ok(())
     }
 
@@ -302,7 +383,9 @@ impl Sandbox {
                         debug,
                     )?;
                 }
-                self.collision_world.draw_debug(scene, debug)?;
+                self.player_world
+                    .resource::<CollisionWorld>()?
+                    .draw_debug(scene, debug)?;
             }
         }
         if self.camera_mode {
@@ -383,7 +466,10 @@ impl Application for Sandbox {
                 self.animator_mut().set_layer_enabled("hat", enabled)?;
                 log::info!("Hat layer: {enabled}");
             }
-            self.update_player_animation(time.delta(), input.key_pressed(KeyCode::KeyF))?;
+            if input.key_pressed(KeyCode::KeyF) {
+                self.player_world.send_event(WaveRequested)?;
+            }
+            self.run_frame_systems(time)?;
         }
         let movement = Vec2::new(
             direction(KeyCode::ArrowRight, KeyCode::ArrowLeft),
@@ -529,6 +615,36 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
+
+    // Time::begin_frame never admits more than this much simulation time at once.
+    const MAX_STEP: Duration = Duration::from_millis(250);
+
+    impl Sandbox {
+        // Runs the frame schedule for `delta` of simulation time, in chunks
+        // because a single Time frame is clamped to MAX_STEP.
+        fn update_player_animation(&mut self, delta: Duration, wave: bool) -> ApplicationResult {
+            if wave {
+                self.player_world.send_event(WaveRequested)?;
+            }
+            let mut remaining = delta;
+            loop {
+                let step = remaining.min(MAX_STEP);
+                let mut time = Time::new(Instant::now());
+                time.begin_frame(Instant::now(), step)?;
+                self.run_frame_systems(&mut time)?;
+                remaining -= step;
+                if remaining.is_zero() {
+                    return Ok(());
+                }
+            }
+        }
+
+        fn player_touching(&self) -> bool {
+            let collisions = self.player_world.resource::<CollisionWorld>().unwrap();
+            !collisions.touching(self.player).is_empty()
+        }
+    }
 
     #[test]
     fn bundled_atlas_loads_for_the_sandbox() {
@@ -843,7 +959,7 @@ mod tests {
                     )
                     .unwrap();
                 sandbox.refresh_collisions().unwrap();
-                if stop_on_contact && !sandbox.collision_world.touching(sandbox.player).is_empty() {
+                if stop_on_contact && sandbox.player_touching() {
                     return;
                 }
             }
@@ -851,10 +967,10 @@ mod tests {
         // The wall's left face is at x = 32 and the collider is 10 wide.
         drive(&mut sandbox, Vec2::X, false);
         assert!((sandbox.character().position().x - 27.0).abs() < 0.01);
-        assert!(sandbox.collision_world.touching(sandbox.player).is_empty());
+        assert!(!sandbox.player_touching());
         drive(&mut sandbox, -Vec2::X, true);
         assert!(
-            !sandbox.collision_world.touching(sandbox.player).is_empty(),
+            sandbox.player_touching(),
             "walking left should enter the trigger zone"
         );
     }

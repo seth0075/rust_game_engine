@@ -650,6 +650,57 @@ The old `GameObject`/`ObjectWorld` types are gone: transforms, sprites,
 characters, colliders, and animators are all components, and movement,
 collision, and animation are systems over a `World`.
 
+## Systems, resources, and events
+
+Chapter 16 adds the machinery that runs the world: systems, shared resources,
+events, and deferred commands.
+
+- **Systems.** A `System` is anything with `fn run(&mut self, &mut World) ->
+  SystemResult`; plain functions and closures qualify automatically, and a
+  `move` closure can keep its own state. Errors are boxed (`SystemError`) so
+  each system can use its own error type.
+- **Schedules.** `Schedule::add_system(SystemConfig::new(name, system))`
+  registers a system, with `.stage(Stage::..)` (`First`, `PreUpdate`,
+  `Update`, `PostUpdate`, `Last`), `.before(name)` / `.after(name)`
+  constraints, and `.run_if(|world| ..)` conditions (`resource_exists::<T>()`
+  is one). Stages run in order; inside a stage systems run in registration
+  order adjusted by a stable topological sort. Unknown names, cycles,
+  duplicates, and constraints that contradict the stage order are reported
+  as `ScheduleError` before any system runs. `execution_order()` shows the
+  resolved order.
+- **Resources.** `world.insert_resource(value)` stores one value per type.
+  `resource::<T>()` and `resource_mut::<T>()` take `&World` and return
+  guards backed by a `RefCell`, so different resources can be borrowed
+  together and a conflicting borrow returns `ResourceError::Borrowed`
+  instead of panicking. `resource_scope` takes a resource out while a
+  closure also gets `&mut World`. Because the engine owns `Time` and `Input`
+  and only lends them to the application, `lend_resource(&mut value, ..)`
+  exposes a borrowed value as a resource for the duration of a call (both
+  types are `Clone` for this reason).
+- **Assets.** `AssetManager::new(root)` loads textures, atlases, and animation
+  sets relative to a root, caches them, and rejects absolute or `..` paths.
+  It is meant to live in the world as a resource.
+- **Events.** `world.register_event::<E>()` creates a double-buffered queue.
+  `send_event` pushes; consumers keep an `EventCursor<E>` and call
+  `events::<E>()?.read(&mut cursor)`, so every consumer sees each event once.
+  An event lives for two `update_events` calls, so a reader that runs once
+  per frame never misses one; build exactly one schedule per world with
+  `.updates_events(true)` to advance the queues. Built-in systems send
+  `CollisionEvent` (`collision_system`) and `EntityAnimationEvent`
+  (`animation_system`); games define their own event types freely.
+- **Deferred commands.** `world.commands()?` returns a `CommandBuffer` that
+  can be filled while queries are running: `spawn()`, `entity(e).insert(..)`,
+  `.remove::<T>()`, `.despawn()`, and `push(closure)`. A schedule applies the
+  buffer after every stage (a synchronization point); `apply_commands()` does
+  it by hand. All commands are attempted and failures are collected in one
+  `CommandError`.
+
+The sandbox runs this way: a fixed schedule updates collisions and a
+per-frame schedule (which owns event lifetimes) handles a custom
+`WaveRequested` event, movement-based animation selection, animation
+playback, and logging of collision and animation events. Its animation files
+come from an `AssetManager` resource.
+
 ## Game objects and transforms
 
 Game objects are [entities](#entity-component-system) in a `World`; there is no
