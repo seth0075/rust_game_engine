@@ -8,10 +8,20 @@
 //! the `unreachable_pub` lint turns an accidentally public item into an error.
 #![deny(unreachable_pub)]
 
+mod economy;
 mod interaction;
 mod inventory;
 mod items;
 mod world_objects;
+pub use economy::{
+    EconomyError, EconomyPlugin, GameplayMenu, Ingredient, MenuAction, Merchant, MerchantOffer,
+    MerchantRestocked, PricingRules, ProcessingBlocked, ProcessingCompleted, ProcessingJob,
+    ProcessingRecipe, ProcessingRegistry, ProcessingStarted, ProcessingStation, QuantitySelection,
+    RecipeAvailability, RecipeCrafted, RecipeDefinition, RecipeId, RecipeOutput, RecipeRegistry,
+    RecipeUnlocks, TradeCompleted, Wallet, advance_processing, build_crafting_menu,
+    build_processing_menu, build_shop_menu, craft, craft_quantity, purchase, queue_processing,
+    recipe_availability, restock_merchant, sell,
+};
 pub use interaction::{
     Availability, Denied, Interactable, InteractionAnimation, InteractionCancel, InteractionConfig,
     InteractionCursor, InteractionError, InteractionEvent, InteractionEventKind,

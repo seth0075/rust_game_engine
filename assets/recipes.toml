@@ -1,0 +1,5 @@
+[[recipes]]
+id = "wood.planks"
+ingredients = [{ item = "resource.wood", quantity = 2 }]
+outputs = [{ item = "resource.plank", quantity = 3 }]
+requires = ["saw"]

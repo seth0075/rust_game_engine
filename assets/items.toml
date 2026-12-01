@@ -63,3 +63,35 @@ properties = { durability = 100 }
 [items.action]
 kind = "custom"
 name = "till"
+
+[[items]]
+id = "resource.wood"
+name = "Wood"
+description = "A basic building material."
+category = "resource"
+tags = ["crafting"]
+max_stack = 99
+
+[[items]]
+id = "resource.plank"
+name = "Wood Plank"
+description = "Processed wood ready for building."
+category = "resource"
+tags = ["crafting", "building"]
+max_stack = 99
+
+[[items]]
+id = "resource.ore"
+name = "Ore"
+description = "Raw ore for a smelter."
+category = "resource"
+tags = ["crafting"]
+max_stack = 99
+
+[[items]]
+id = "resource.ingot"
+name = "Metal Ingot"
+description = "A smelted metal bar."
+category = "resource"
+tags = ["crafting", "building"]
+max_stack = 99

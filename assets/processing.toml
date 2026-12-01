@@ -1,0 +1,5 @@
+[[recipes]]
+id = "smelt.ore"
+input = { item = "resource.ore", quantity = 1 }
+output = { item = "resource.ingot", quantity = 1 }
+duration_ms = 5000

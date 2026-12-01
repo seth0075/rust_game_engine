@@ -3,7 +3,7 @@
 A minimal starting point for a game engine. The Cargo workspace contains:
 
 - `crates/engine`: the `rust_game_engine` library and its configuration.
-- `crates/gameplay`: reusable gameplay systems (items, inventory, interaction, world objects) built on the engine.
+- `crates/gameplay`: reusable gameplay systems (items, inventory, interaction, world objects, crafting, processing, commerce) built on the engine.
 - `crates/sandbox`: an executable that depends on the engine library.
 - `assets`: a shared place for future game assets.
 
@@ -1079,6 +1079,39 @@ added after the items, inventory and interaction plugins).
   footprint, not the sprite; pickups use distance rather than collision
   events; the only pickup notification is the event; the sandbox window was
   not run.
+
+## Crafting, processing, and commerce
+
+Lives in `crates/gameplay` (`EconomyPlugin`, after `ItemsPlugin` and
+`InventoryPlugin`). The sandbox loads examples from `assets/recipes.toml` and
+`assets/processing.toml`, and has a wallet, merchant stock and a processor.
+
+- **Recipes**: `RecipeDefinition` has an id, ingredient and output quantities,
+  plus optional game-defined unlock flags. `RecipeRegistry` loads TOML
+  atomically and can validate its item references. `RecipeUnlocks` can be a
+  world resource or attached to the crafting entity. `recipe_availability`
+  checks unlocks, ingredients and output capacity; `craft_quantity` commits
+  repeated crafts to the backpack atomically and emits `RecipeCrafted`.
+- **Processing**: `ProcessingStation` owns input/output `Inventory` slots, a
+  bounded queue and an active job's progress. `ProcessingRegistry` loads
+  processing definitions from TOML. `queue_processing` adds a job, and the
+  plugin advances it using simulation time. Completed jobs emit
+  `ProcessingCompleted`; full outputs keep the completed job in place until
+  space is freed and emit `ProcessingBlocked` once while blocked.
+- **Commerce**: `Wallet` stores integer currency. A `Merchant` owns stock,
+  offers, restock limits and a balance. `purchase` and `sell` are atomic across
+  inventories and currency; `restock_merchant` adds the configured quantity
+  up to each offer's stock cap. `PricingRules` adjusts prices in basis points.
+- **Menus**: `build_crafting_menu`, `build_processing_menu` and
+  `build_shop_menu` create widgets using the existing themed UI. They show
+  requirements, progress, prices and unavailable states; crafting/shop menus
+  include quantity dropdowns (up to 10). `GameplayMenu::handle_events` returns
+  the activated `MenuAction`; the host game dispatches it to `craft_quantity`,
+  `queue_processing`, `purchase` or `sell`.
+- **Limits**: the menu helpers are not tied to a specific screen stack and the
+  sandbox does not open them automatically; applications choose when to
+  display menus and handle their returned actions. Restocking cadence and
+  recipe unlock flags are game-defined; the sandbox window was not run.
 
 ## Game objects and transforms
 

@@ -254,6 +254,11 @@ impl Sandbox {
         items.load_file(asset_root.join("items.toml"))?;
         builder.add_plugin(gameplay::ItemsPlugin::new(items))?;
         builder.add_plugin(gameplay::InventoryPlugin)?;
+        let mut recipes = gameplay::RecipeRegistry::new();
+        recipes.load_file(asset_root.join("recipes.toml"))?;
+        let mut processing = gameplay::ProcessingRegistry::new();
+        processing.load_file(asset_root.join("processing.toml"))?;
+        builder.add_plugin(gameplay::EconomyPlugin::new(recipes, processing))?;
         builder.add_plugin(gameplay::InteractionPlugin)?;
         let mut object_defs = gameplay::ObjectRegistry::new();
         // Placed with left click from the hotbar (the flower pot item).
@@ -516,14 +521,44 @@ impl Sandbox {
         world.insert(player, gameplay::Inventory::new(12))?;
         world.insert(player, gameplay::EquipmentInventory::new(&["neck"]))?;
         world.insert(player, gameplay::Hotbar::first(4))?;
+        world.insert(player, gameplay::Wallet::new(100))?;
+        world
+            .resource_mut::<gameplay::RecipeUnlocks>()?
+            .unlock("saw");
         let chest = gameplay::spawn_container(world, "Chest", 6)?;
         // Without this the chest would be destroyed on the next scene switch.
         world.mark_persistent(chest)?;
+        let item_registry = world.resource::<gameplay::ItemRegistry>()?.clone();
+        let mut processor = gameplay::ProcessingStation::new(4, 4, 8);
+        processor.input_mut().try_add(
+            &item_registry,
+            item_registry.create_stack("resource.ore", 2)?,
+        )?;
+        world.insert(chest, processor)?;
+        let mut merchant = gameplay::Merchant::new(8, 200);
+        merchant.add_offer("resource.plank", 12, 6, 20, 5)?;
+        merchant.add_offer("resource.gem", 30, 15, 10, 2)?;
+        merchant.stock_mut().try_add(
+            &item_registry,
+            item_registry.create_stack("resource.plank", 10)?,
+        )?;
+        merchant.stock_mut().try_add(
+            &item_registry,
+            item_registry.create_stack("resource.gem", 5)?,
+        )?;
+        let merchant_entity = world.spawn_object(Transform2d {
+            position: Vec2::new(80.0, 0.0),
+            ..Transform2d::default()
+        })?;
+        world.insert(merchant_entity, merchant)?;
+        world.mark_persistent(merchant_entity)?;
         let backpack = gameplay::InventoryRef::backpack(player);
         for (id, quantity) in [
             ("food.healing_flower", 3),
             ("tool.hoe", 1),
             ("resource.gem", 5),
+            ("resource.wood", 6),
+            ("resource.ore", 2),
         ] {
             gameplay::with_registry(world, |world, registry| {
                 let stack = registry.create_stack(id, quantity)?;
