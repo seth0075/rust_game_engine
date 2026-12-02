@@ -1229,6 +1229,34 @@ started commands and does **not** execute later actions. On an update error,
 call `skip` to perform cleanup. Neither dialogue nor cutscenes are wired into
 the sandbox automatically.
 
+## Progression and gameplay rules
+
+The `gameplay` crate provides an optional `GameplayProgress` component.
+Statistics have a base, an unmodified current resource value and a clamped
+effective value: additions apply before multipliers. Costs use the current
+value. Modifier expiry and action cooldowns advance only when the host calls
+`advance` with its chosen time source. Statistics and skills expose drainable
+change and level-up events. Skill thresholds are cumulative experience values.
+
+Actions check prerequisites, pay costs and apply effects to the actor or a
+separate target atomically. Unlocks and interaction checks share progression
+requirements, including relationship thresholds. Relationships are held per
+character and can be adjusted within configurable bounds.
+
+Register quests and start them after checking prerequisites. Feed interaction,
+location and custom events to the journal and call `sync_inventory` after
+inventory changes. Collection objectives describe items currently held, not
+items consumed; completing a quest checks the actual inventory again.
+Collections track named discoveries and grant their rewards once. Quest and
+collection rewards can grant items, experience, flags and unlocks; inventory,
+flags and progression changes are committed together only on success.
+
+The quest journal and collection view builders create UI snapshots. The host
+must display, refresh and remove them, forward gameplay events, execute
+actions, and claim rewards. These systems are not connected to the sandbox,
+dialogue conditions, or a save format automatically; progression definitions
+and runtime state currently live in memory.
+
 ## Game objects and transforms
 
 Game objects are [entities](#entity-component-system) in a `World`; there is no

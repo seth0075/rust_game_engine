@@ -15,6 +15,7 @@ mod inventory;
 mod items;
 mod navigation;
 mod npc;
+mod progression;
 mod world_objects;
 mod world_simulation;
 pub use dialogue::{
@@ -61,6 +62,13 @@ pub use npc::{
     NpcBrain, NpcDefinition, NpcError, NpcRegistry, NpcSave, NpcSchedule, NpcScheduleEntry,
     NpcTarget, NpcTick, NpcUpdate, TreeOutcome, choose_target, evaluate_tree, restore_npc,
     save_npc, spawn_npc, update_npc,
+};
+pub use progression::{
+    ActionCost, ActionDefinition, ActionEffect, ActionRecipient, ActionTarget, CollectionBook,
+    CollectionDefinition, GameplayProgress, LevelUp, Objective, ObjectiveEvent, ProgressError,
+    ProgressRequirement, QuestDefinition, QuestJournal, QuestState, Relationship, Reward, Skill,
+    SkillBook, Stat, StatChange, StatModifier, Statistics, UnlockDefinition, build_collection_view,
+    build_quest_view, execute_action,
 };
 pub use world_objects::{
     Collector, DamageOutcome, Footprint, ItemPickedUp, ObjectCollision, ObjectDamaged,
