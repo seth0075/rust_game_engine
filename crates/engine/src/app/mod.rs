@@ -39,6 +39,9 @@ pub enum BuildError {
     /// A menu or screen setup step failed.
     #[error(transparent)]
     Menu(#[from] crate::MenuError),
+    /// Audio output initialization failed.
+    #[error(transparent)]
+    Audio(#[from] crate::AudioError),
 }
 
 /// A reusable bundle of engine setup.

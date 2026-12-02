@@ -8,6 +8,7 @@
 //! the `unreachable_pub` lint turns an accidentally public item into an error.
 #![deny(unreachable_pub)]
 
+mod audio;
 mod dialogue;
 mod economy;
 mod interaction;
@@ -18,6 +19,7 @@ mod npc;
 mod progression;
 mod world_objects;
 mod world_simulation;
+pub use audio::{GameplayAudioError, GameplayAudioPlugin, sync_world_soundtrack};
 pub use dialogue::{
     Comparison, Cutscene, CutsceneCommand, CutsceneHost, CutsceneProgress, CutsceneStatus,
     DialogueAction, DialogueChoice, DialogueCondition, DialogueContext, DialogueEnvironment,

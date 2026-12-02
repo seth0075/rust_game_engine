@@ -74,8 +74,8 @@ pub struct InteractionAnimation {
     pub name: String,
 }
 
-/// An interaction finished and wants a sound. The engine has no audio
-/// backend yet, so a game plays the sound itself when it reads this event.
+/// An interaction finished and wants a sound. `GameplayAudioPlugin` can
+/// forward this event to the engine's named sound cues.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InteractionSound {
     /// The sound name from the option.

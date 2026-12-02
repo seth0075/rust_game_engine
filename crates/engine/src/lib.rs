@@ -17,6 +17,7 @@ mod animation;
 mod app;
 mod application;
 mod assets;
+mod audio;
 mod camera;
 mod collision;
 mod ecs;
@@ -49,6 +50,11 @@ pub use assets::{
     AnimationLoader, Asset, AssetError, AssetEvent, AssetEventKind, AssetId, AssetLoader,
     AssetManager, AssetStatus, AtlasLoader, DataFile, DataLoader, FontLoader, Handle, LoadContext,
     MapLoader, TextureLoader,
+};
+pub use audio::{
+    Audio, AudioChannel, AudioError, AudioOptions, AudioPlugin, AudioPosition, FootstepSurface,
+    PlaybackId, Sound, SoundCue, SoundCues, SoundEvent, SoundLoader, Soundtrack, SoundtrackRule,
+    terrain_footstep, update_footstep_surface,
 };
 pub use camera::{Bounds2, Camera2d, CameraError, CameraRenderMode, Viewport};
 pub use collision::{

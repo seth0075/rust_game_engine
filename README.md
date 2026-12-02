@@ -23,7 +23,8 @@ recommended rust-analyzer extension. Restart VS Code and terminals after
 installing Rust so they pick up the updated PATH.
 
 On Linux, controller support also requires `pkg-config` and the libudev
-development headers (for example, `pkg-config` and `libudev-dev` on Debian
+development headers. The audio backend also requires ALSA development headers
+(for example, `pkg-config`, `libudev-dev`, and `libasound2-dev` on Debian
 or Ubuntu), in addition to the system dependencies required by winit.
 
 From the project directory:
@@ -1038,8 +1039,9 @@ Also in `crates/gameplay` (`InteractionPlugin`; the hotbar requirements need
   switches facing/cursor targeting. A flower below the player gives a flower
   (3 s cooldown), the gem on the right is a timed "chest" that opens the
   inventory, and the gem on the left needs the hoe held.
-- **Limits**: there is no audio backend, so sounds are events only; the prompt
-  and highlight follow the first `Interactor` only; cooldown is per
+- **Limits**: interaction sounds need `AudioPlugin`, `GameplayAudioPlugin`
+  and matching cues; the prompt and highlight follow the first `Interactor`
+  only; cooldown is per
   interactable; line of sight does not know about tilemaps unless you add a
   `SightBlockers` closure, and the actor and target should not sit on blocking
   layers; the collision world updates on the fixed step; the sandbox window
@@ -1256,6 +1258,74 @@ must display, refresh and remove them, forward gameplay events, execute
 actions, and claim rewards. These systems are not connected to the sandbox,
 dialogue conditions, or a save format automatically; progression definitions
 and runtime state currently live in memory.
+
+## Audio
+
+Audio is opt-in. Add `AssetPlugin`, then `AudioPlugin`, and optionally
+`GameplayAudioPlugin` to an `EngineBuilder`. Opening the default output device
+can fail; the error is returned during plugin setup. The asset manager loads
+WAV, Ogg Vorbis, MP3, and FLAC as typed `Handle<Sound>` assets. No sample audio
+is bundled, and the sandbox does not enable this plugin automatically.
+
+```rust
+use gameplay::GameplayAudioPlugin;
+use rust_game_engine::{
+    AssetManager, AssetPlugin, AudioChannel, AudioPlugin, EngineBuilder,
+    EngineConfig, Sound, SoundCue, SoundCues,
+};
+
+fn configure() -> Result<(), Box<dyn std::error::Error>> {
+    let mut builder = EngineBuilder::new(EngineConfig::default());
+    builder.add_plugin(AssetPlugin)?;
+    builder.add_plugin(AudioPlugin::default())?;
+    builder.add_plugin(GameplayAudioPlugin)?;
+    let step = builder.world_mut().resource_mut::<AssetManager>()?
+        .load::<Sound>("audio/step.wav")?;
+    builder.world_mut().resource_mut::<SoundCues>()?.register(
+        "footstep.stone",
+        SoundCue {
+            variants: vec![step],
+            channel: AudioChannel::Effects,
+            volume: 1.0,
+            max_distance: 160.0,
+        },
+    )?;
+    let _game = builder.build();
+    Ok(())
+}
+```
+
+Provide the referenced sound under the configured asset root. Play loaded
+handles directly through `Audio::play`, using `AudioOptions` for channel,
+gain, looping, position and fade-in. Playback IDs control individual voices:
+`pause`, `resume`, `stop`, and `fade_out`. Master gain multiplies the selected
+channel and instance gains. The configured instance limit includes paused
+voices, music, ambience and both sides of a crossfade; reaching it returns an
+error instead of dropping a sound.
+
+`Audio::play_music` and `play_ambient` crossfade looping tracks.
+`Soundtrack` chooses rules by scene, time of day, environment and priority.
+Call `sync_world_soundtrack` whenever scene, clock or effective weather
+changes to select music and ambience using the gameplay clock and weather;
+the host supplies the scene and map. A change to a missing/unloaded asset or
+an exhausted voice budget is reported. Crossfades need a spare voice.
+
+Register named `SoundCue`s with one or more variants. Send `SoundEvent` for a
+gameplay sound; `GameplayAudioPlugin` also forwards `InteractionSound` events.
+Named animation frame events play matching cues. A `footstep` event uses the
+entity's `FootstepSurface` to look for `footstep.<surface>`; games may call
+`update_footstep_surface` after moving to read the current tile's `footstep`
+string metadata. Unconfigured animation event names remain available to
+other systems. Update the audio listener and moving emitters explicitly with
+`set_listener` and `set_emitter`. Positional sounds are downmixed to mono,
+panned in stereo, and linearly attenuated to silence at `max_distance`.
+
+The plugin advances fades using real frame time; paused voices freeze their
+own fades. If the application stops receiving frames (for example while
+minimized), the audio device keeps playing but fades and event processing
+resume only with the next frame. The audio system does not automatically
+change the sandbox, manage game-specific scene rules, or track entity
+positions. Repeated sounds and music are buffered in memory while looping.
 
 ## Game objects and transforms
 
