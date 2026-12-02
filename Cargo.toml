@@ -1,11 +1,22 @@
 [workspace]
 members = [
     "crates/engine",
+    "crates/engine_runtime",
+    "crates/engine_audio",
+    "crates/engine_assets",
+    "crates/engine_debug",
     "crates/engine_core",
+    "crates/engine_platform",
+    "crates/engine_render",
+    "crates/engine_ui",
     "crates/engine_world",
+    "crates/engine_gameplay",
+    "crates/engine_save",
+    "crates/engine_modding",
+    "crates/engine_scripting",
     "crates/gameplay",
     "crates/sandbox",
-    "crates/editor",
+    "crates/engine_editor",
 ]
 resolver = "3"
 

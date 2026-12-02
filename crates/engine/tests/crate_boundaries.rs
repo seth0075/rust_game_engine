@@ -34,3 +34,23 @@ fn facade_and_core_share_time_types() {
     let facade_time: rust_game_engine::Time = time;
     assert_eq!(facade_time.elapsed(), std::time::Duration::ZERO);
 }
+
+#[test]
+fn facade_and_subsystem_crates_share_types() {
+    let _: rust_game_engine::InputConfig = engine_platform::InputConfig::default();
+    let _: rust_game_engine::Camera2d = engine_render::Camera2d::new([320, 180]).unwrap();
+    let _: rust_game_engine::UiRect = engine_ui::UiRect::new(0.0, 0.0, 10.0, 10.0);
+    let _: rust_game_engine::AssetStatus = engine_assets::AssetStatus::Ready;
+    let _: rust_game_engine::AudioOptions = engine_audio::AudioOptions::default();
+    let _: rust_game_engine::Console = engine_debug::Console::new();
+}
+
+#[test]
+fn default_asset_manager_still_registers_the_audio_loader() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut assets = rust_game_engine::AssetManager::new(directory.path());
+    assert!(matches!(
+        assets.load::<engine_audio::Sound>("missing.wav"),
+        Err(rust_game_engine::AssetError::Io { .. })
+    ));
+}

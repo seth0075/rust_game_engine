@@ -1,0 +1,11 @@
+[package]
+name = "engine_audio"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+engine_runtime = { path = "../engine_runtime" }
+rodio = "0.20"
+
+[dev-dependencies]
+tempfile = "3"

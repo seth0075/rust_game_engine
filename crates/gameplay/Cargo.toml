@@ -5,17 +5,15 @@ edition = "2024"
 
 [dependencies]
 rust_game_engine = { path = "../engine" }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-crc32fast = "1"
-rhai = { version = "1", features = ["serde", "no_module", "sync"] }
-semver = { version = "1", features = ["serde"] }
-thiserror = "2"
-toml = "0.8"
+engine_gameplay = { path = "../engine_gameplay" }
+engine_save = { path = "../engine_save" }
+engine_modding = { path = "../engine_modding" }
+engine_scripting = { path = "../engine_scripting" }
 
 [dev-dependencies]
 tempfile = "3"
 
 [[bench]]
 name = "production"
+path = "../../benchmarks/production.rs"
 harness = false

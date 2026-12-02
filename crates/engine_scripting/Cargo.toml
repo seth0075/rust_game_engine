@@ -1,0 +1,11 @@
+[package]
+name = "engine_scripting"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+engine_gameplay = { path = "../engine_gameplay" }
+engine_modding = { path = "../engine_modding" }
+rust_game_engine = { path = "../engine" }
+rhai = { version = "1", features = ["serde", "no_module", "sync"] }
+serde = { version = "1", features = ["derive"] }

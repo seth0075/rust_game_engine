@@ -1,0 +1,9 @@
+[package]
+name = "engine_debug"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+engine_runtime = { path = "../engine_runtime" }
+glam = "0.30"
+thiserror = "2"

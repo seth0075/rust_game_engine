@@ -2,31 +2,39 @@
 
 A minimal starting point for a game engine. The Cargo workspace contains:
 
-- `crates/engine`: the `rust_game_engine` library and its configuration.
-- `crates/engine_core`: platform-independent typed events and timing.
-- `crates/engine_world`: grid mathematics shared by engine and game systems.
-- `crates/gameplay`: reusable gameplay systems (items, inventory, interaction, world objects, crafting, processing, commerce, world simulation) built on the engine.
-- `crates/sandbox`: an executable that depends on the engine library.
-- `assets`: a shared place for future game assets.
+- `crates/engine`: the `rust_game_engine` public facade.
+- `crates/engine_core`: entity identities, resources, events, and timing.
+- `crates/engine_platform`: input state and platform event handling.
+- `crates/engine_render`: camera and viewport calculations.
+- `crates/engine_assets`: shared asset lifecycle types.
+- `crates/engine_ui`: UI geometry and layout primitives.
+- `crates/engine_world`: grid mathematics.
+- `crates/engine_runtime`: the remaining engine implementation.
+- `crates/engine_audio` and `crates/engine_debug`: audio and debugging tools.
+- `crates/engine_gameplay`, `crates/engine_save`, `crates/engine_modding`,
+  and `crates/engine_scripting`: gameplay and extension systems.
+- `crates/gameplay`: compatibility facade for those gameplay systems.
+- `crates/engine_editor` and `crates/sandbox`: development executables.
+- `benchmarks` and `assets`: production workloads and shared sample assets.
 
-Within the engine, `src/graphics` contains the geometry renderer and shader,
-and `src/sprite` contains sprite types, the sprite renderer, and its shader.
+The geometry renderer, sprite renderer, and shaders currently live in
+`crates/engine_runtime/src/graphics` and `crates/engine_runtime/src/sprite`.
 
 The sandbox draws a colored triangle, a rotating rectangle, and two sprites
 over a blue-gray background. Game features have not been added yet.
 
 ### Crate boundaries
 
-The split is incremental: `rust_game_engine` re-exports the event, timing, and grid
-types from `engine_core` and `engine_world`, so existing imports continue to
-refer to the same types. The ECS, scheduling, rendering, assets, audio,
-UI, and most world systems still live in `crates/engine`; gameplay, saving,
-and modding remain in `crates/gameplay`. Further extraction requires untangling
-shared types and dependencies rather than creating empty placeholder crates.
-In particular, `World` currently has engine-specific inherent methods for
-objects, movement, UI, and other features; separating the ECS requires a plan
-for those methods. Asset loaders also reference render and world types, while
-saving and modding depend on gameplay definitions.
+`rust_game_engine` and `gameplay` re-export the same implementation types as
+before, so existing imports continue to work. `engine_gameplay` can also be
+used directly without the save, modding, or scripting crates.
+
+The split is not yet complete: the ECS world and scheduler, window, GPU
+renderer, asset manager, UI framework, and most world systems still live in
+`engine_runtime`. `World` has engine-specific inherent methods for objects,
+movement, UI, and other features, and asset loaders reference render and world
+types. Moving these requires untangling those dependencies; no empty
+placeholder crates have been added.
 
 ## Development setup
 
@@ -1000,8 +1008,8 @@ screens, and bindings between game state and widgets.
 
 ## Items and item definitions
 
-Gameplay systems live in the separate `crates/gameplay` crate (package
-`gameplay`), which depends on the engine; games that don't need items skip it.
+Gameplay systems live in `crates/engine_gameplay`; the `gameplay` package
+re-exports them for compatibility. Games that don't need items can skip them.
 
 - **Definitions**: `ItemDefinition` has a stable `ItemId` (lowercase, digits,
   `_`, `.`), name, description, sprite region, `ItemCategory`, tags, max stack,
@@ -1030,7 +1038,7 @@ Gameplay systems live in the separate `crates/gameplay` crate (package
 
 ## Inventory system
 
-Also in `crates/gameplay` (`InventoryPlugin`, which requires `ItemsPlugin`).
+Also in `crates/engine_gameplay` (`InventoryPlugin`, which requires `ItemsPlugin`).
 
 - **Data**: `Inventory` is a fixed list of `Slot`s (empty or holding an
   `ItemStack`) with lookup, counting (`count`, `contains`), `available_capacity`
@@ -1061,7 +1069,7 @@ Also in `crates/gameplay` (`InventoryPlugin`, which requires `ItemsPlugin`).
 
 ## World interaction
 
-Also in `crates/gameplay` (`InteractionPlugin`; the hotbar requirements need
+Also in `crates/engine_gameplay` (`InteractionPlugin`; the hotbar requirements need
 `ItemsPlugin` and `InventoryPlugin`).
 
 - **Targeting**: an `Interactable` component has a box, a range, a priority and
@@ -1101,7 +1109,7 @@ Also in `crates/gameplay` (`InteractionPlugin`; the hotbar requirements need
 
 ## World objects and placement
 
-Lives in `crates/gameplay` (`world_objects` module, `WorldObjectsPlugin`,
+Lives in `crates/engine_gameplay` (`world_objects` module, `WorldObjectsPlugin`,
 added after the items, inventory and interaction plugins).
 
 - **Definitions**: an `ObjectDefinition` (built in code) has an id, a prefab
@@ -1136,7 +1144,7 @@ added after the items, inventory and interaction plugins).
 
 ## Crafting, processing, and commerce
 
-Lives in `crates/gameplay` (`EconomyPlugin`, after `ItemsPlugin` and
+Lives in `crates/engine_gameplay` (`EconomyPlugin`, after `ItemsPlugin` and
 `InventoryPlugin`). The sandbox loads examples from `assets/recipes.toml` and
 `assets/processing.toml`, and has a wallet, merchant stock and a processor.
 
@@ -1169,7 +1177,7 @@ Lives in `crates/gameplay` (`EconomyPlugin`, after `ItemsPlugin` and
 
 ## Game time and world simulation
 
-Lives in `crates/gameplay` (`WorldSimulationPlugin`). It keeps game-world time
+Lives in `crates/engine_gameplay` (`WorldSimulationPlugin`). It keeps game-world time
 separate from engine time, which remains available for rendering and
 real-time UI. The sandbox installs the plugin and includes a small growing
 crystal example.

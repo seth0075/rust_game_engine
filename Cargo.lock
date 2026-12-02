@@ -858,11 +858,140 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine_assets"
+version = "0.1.0"
+
+[[package]]
+name = "engine_audio"
+version = "0.1.0"
+dependencies = [
+ "engine_runtime",
+ "rodio",
+ "tempfile",
+]
+
+[[package]]
 name = "engine_core"
 version = "0.1.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "engine_debug"
+version = "0.1.0"
+dependencies = [
+ "engine_runtime",
+ "glam",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "engine_gameplay"
+version = "0.1.0"
+dependencies = [
+ "rust_game_engine",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml",
+]
+
+[[package]]
+name = "engine_modding"
+version = "0.1.0"
+dependencies = [
+ "engine_gameplay",
+ "engine_save",
+ "semver",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "toml",
+]
+
+[[package]]
+name = "engine_platform"
+version = "0.1.0"
+dependencies = [
+ "gilrs",
+ "serde",
+ "thiserror 2.0.21",
+ "toml",
+ "winit",
+]
+
+[[package]]
+name = "engine_render"
+version = "0.1.0"
+dependencies = [
+ "engine_platform",
+ "glam",
+ "thiserror 2.0.21",
+ "winit",
+]
+
+[[package]]
+name = "engine_runtime"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "bytemuck",
+ "engine_assets",
+ "engine_core",
+ "engine_platform",
+ "engine_render",
+ "engine_ui",
+ "engine_world",
+ "flate2",
+ "fontdue",
+ "gilrs",
+ "glam",
+ "image",
+ "log",
+ "pollster",
+ "rodio",
+ "rustybuzz",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml",
+ "unicode-bidi",
+ "unicode-script",
+ "wgpu",
+ "winit",
+ "zstd",
+]
+
+[[package]]
+name = "engine_save"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "engine_gameplay",
+ "rust_game_engine",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "engine_scripting"
+version = "0.1.0"
+dependencies = [
+ "engine_gameplay",
+ "engine_modding",
+ "rhai",
+ "rust_game_engine",
+ "serde",
+]
+
+[[package]]
+name = "engine_ui"
+version = "0.1.0"
 
 [[package]]
 name = "engine_world"
@@ -1065,15 +1194,12 @@ dependencies = [
 name = "gameplay"
 version = "0.1.0"
 dependencies = [
- "crc32fast",
- "rhai",
+ "engine_gameplay",
+ "engine_modding",
+ "engine_save",
+ "engine_scripting",
  "rust_game_engine",
- "semver",
- "serde",
- "serde_json",
  "tempfile",
- "thiserror 2.0.21",
- "toml",
 ]
 
 [[package]]
@@ -2623,29 +2749,16 @@ dependencies = [
 name = "rust_game_engine"
 version = "0.1.0"
 dependencies = [
- "base64",
- "bytemuck",
+ "engine_assets",
+ "engine_audio",
  "engine_core",
+ "engine_debug",
+ "engine_platform",
+ "engine_render",
+ "engine_runtime",
+ "engine_ui",
  "engine_world",
- "flate2",
- "fontdue",
- "gilrs",
- "glam",
- "image",
- "log",
- "pollster",
- "rodio",
- "rustybuzz",
- "serde",
- "serde_json",
  "tempfile",
- "thiserror 2.0.21",
- "toml",
- "unicode-bidi",
- "unicode-script",
- "wgpu",
- "winit",
- "zstd",
 ]
 
 [[package]]
