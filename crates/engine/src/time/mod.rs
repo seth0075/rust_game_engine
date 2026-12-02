@@ -3,6 +3,9 @@ use std::time::{Duration, Instant};
 /// A timing operation received a value it cannot represent.
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum TimeError {
+    /// Single stepping is only available while simulation is paused.
+    #[error("single stepping requires a paused simulation")]
+    NotPaused,
     /// Time scales must be finite and nonnegative.
     #[error("time scale must be finite and nonnegative")]
     InvalidScale,
@@ -36,6 +39,8 @@ pub struct Time {
     fixed_elapsed: Duration,
     dropped_fixed: Duration,
     paused: bool,
+    step_requested: bool,
+    stepped: bool,
     scale: f64,
 }
 
@@ -53,6 +58,8 @@ impl Time {
             fixed_elapsed: Duration::ZERO,
             dropped_fixed: Duration::ZERO,
             paused: false,
+            step_requested: false,
+            stepped: false,
             scale: 1.0,
         }
     }
@@ -109,6 +116,23 @@ impl Time {
     /// Pauses or resumes simulation beginning with the next frame.
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
+        if !paused {
+            self.step_requested = false;
+        }
+    }
+
+    /// Requests one fixed simulation step at the next frame while paused.
+    /// Repeated requests before that frame coalesce into one step.
+    pub fn request_step(&mut self) -> Result<(), TimeError> {
+        if !self.paused {
+            return Err(TimeError::NotPaused);
+        }
+        self.step_requested = true;
+        Ok(())
+    }
+
+    pub(crate) fn stepped(&self) -> bool {
+        self.stepped
     }
 
     /// The requested simulation-time multiplier.
@@ -133,7 +157,10 @@ impl Time {
     pub fn begin_frame(&mut self, now: Instant, active_delta: Duration) -> Result<(), TimeError> {
         let real_elapsed = now.duration_since(self.start);
         let real_delta = now.duration_since(self.last_frame);
-        let delta = if self.paused {
+        let stepped = self.paused && self.step_requested;
+        let delta = if stepped {
+            FIXED_DELTA
+        } else if self.paused {
             Duration::ZERO
         } else {
             Duration::try_from_secs_f64(
@@ -150,6 +177,8 @@ impl Time {
         self.last_frame = now;
         self.delta = delta;
         self.elapsed = elapsed;
+        self.stepped = stepped;
+        self.step_requested = false;
         Ok(())
     }
 

@@ -195,7 +195,7 @@ impl FrameRunner {
             .checked_add(self.time.delta())
             .ok_or(TimeError::DurationOverflow)?;
         // A pause change made by a callback applies at the next frame boundary.
-        let run_simulation = !self.time.is_paused();
+        let run_simulation = !self.time.is_paused() || self.time.stepped();
         self.input.begin_frame(!run_simulation);
         if run_simulation {
             lifecycle.update(&mut self.time, &mut self.input)?;
@@ -455,6 +455,43 @@ mod tests {
             frames.time.fixed_elapsed(),
             FIXED_DELTA * (2 + MAX_FIXED_UPDATES as u32)
         );
+    }
+
+    #[test]
+    fn paused_step_runs_exactly_one_fixed_update() {
+        struct Counter(Arc<Mutex<(usize, usize)>>);
+        impl Application for Counter {
+            fn update_with_time(&mut self, _: &mut Time) -> ApplicationResult {
+                self.0.lock().unwrap().0 += 1;
+                Ok(())
+            }
+            fn fixed_update(&mut self, _: &Time) -> ApplicationResult {
+                self.0.lock().unwrap().1 += 1;
+                Ok(())
+            }
+        }
+        let counts = Arc::new(Mutex::new((0, 0)));
+        let mut lifecycle = Lifecycle::new(Counter(counts.clone()));
+        lifecycle.initialize().unwrap();
+        let start = Instant::now();
+        let mut frames = FrameRunner::new(start, Input::new(Default::default()).unwrap());
+        assert!(frames.time.request_step().is_err());
+        frames.time.set_paused(true);
+        frames
+            .frame(&mut lifecycle, start + FIXED_DELTA, FIXED_DELTA)
+            .unwrap();
+        assert_eq!(*counts.lock().unwrap(), (0, 0));
+        frames.time.request_step().unwrap();
+        frames.time.request_step().unwrap();
+        frames
+            .frame(&mut lifecycle, start + FIXED_DELTA * 2, FIXED_DELTA)
+            .unwrap();
+        assert_eq!(*counts.lock().unwrap(), (1, 1));
+        assert!(frames.time.is_paused());
+        frames
+            .frame(&mut lifecycle, start + FIXED_DELTA * 3, FIXED_DELTA)
+            .unwrap();
+        assert_eq!(*counts.lock().unwrap(), (1, 1));
     }
 
     #[test]

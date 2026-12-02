@@ -276,6 +276,62 @@ fn weather_uses_seeded_rules_and_map_overrides() {
 }
 
 #[test]
+fn headless_world_replay_is_deterministic_across_days() {
+    fn replay(seed: u64) -> Vec<(u64, Weather, u64)> {
+        let mut world = test_world();
+        seed_world_rng(&world, seed).unwrap();
+        let mut table = WeatherTable::default();
+        table
+            .set(
+                "Spring",
+                vec![
+                    WeatherOption {
+                        weather: Weather::Clear,
+                        weight: 1,
+                    },
+                    WeatherOption {
+                        weather: Weather::Rain,
+                        weight: 1,
+                    },
+                    WeatherOption {
+                        weather: Weather::Snow,
+                        weight: 1,
+                    },
+                ],
+            )
+            .unwrap();
+        world.insert_resource(table);
+        schedule_event(&world, "daily", "tick", 1440, Some(1440)).unwrap();
+        let mut cursor = EventCursor::<ScheduledWorldEvent>::new();
+        let mut result = Vec::new();
+        for _ in 0..14 {
+            skip_game_time(&world, 1440).unwrap();
+            advance_weather(&world).unwrap();
+            advance_world_schedule(&mut world).unwrap();
+            let occurrences: u64 = world
+                .events::<ScheduledWorldEvent>()
+                .unwrap()
+                .read(&mut cursor)
+                .map(|event| event.occurrences)
+                .sum();
+            result.push((
+                world.resource::<GameClock>().unwrap().day(),
+                world.resource::<WorldConditions>().unwrap().weather,
+                occurrences,
+            ));
+            world.update_events();
+        }
+        result
+    }
+
+    let first = replay(27);
+    assert_eq!(first, replay(27));
+    assert_ne!(first, replay(81));
+    assert_eq!(first.len(), 14);
+    assert!(first.iter().all(|(_, _, occurrences)| *occurrences == 1));
+}
+
+#[test]
 fn lifecycle_growth_uses_environment_and_repeats_renewable_stages() {
     let mut world = test_world();
     let mut definitions = LifecycleRegistry::new();

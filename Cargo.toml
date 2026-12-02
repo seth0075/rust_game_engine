@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/engine", "crates/gameplay", "crates/sandbox"]
+members = ["crates/engine", "crates/gameplay", "crates/sandbox", "crates/editor"]
 resolver = "3"
 
 [profile.dev]

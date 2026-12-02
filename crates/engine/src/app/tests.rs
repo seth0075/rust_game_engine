@@ -51,6 +51,28 @@ fn duplicate_plugins_are_rejected() {
 }
 
 #[test]
+fn debug_hook_can_step_a_paused_clock_during_render() {
+    let mut builder = builder();
+    builder.add_debug_hook(|world, time, _| {
+        let mut console = crate::Console::new();
+        console.register_engine_commands()?;
+        world.lend_resource(time, |world| console.execute(world, "step"))?;
+        Ok(())
+    });
+    let mut game = builder.build();
+    let start = Instant::now();
+    let mut time = Time::new(start);
+    time.set_paused(true);
+    let mut input = Input::new(EngineConfig::default().input).unwrap();
+    game.render_scene(&mut time, &mut input, 0.0, &mut RenderScene::default())
+        .unwrap();
+    time.begin_frame(start + Duration::from_millis(16), Duration::from_millis(16))
+        .unwrap();
+    assert_eq!(time.delta(), crate::FIXED_DELTA);
+    assert!(time.is_paused());
+}
+
+#[test]
 fn plugin_systems_and_resources_run_through_the_game() {
     let mut builder = builder();
     builder.add_plugin(CountingPlugin).unwrap();

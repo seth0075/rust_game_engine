@@ -2,6 +2,7 @@
 
 mod model;
 mod store;
+pub(crate) use store::write_atomic;
 mod ui;
 
 #[cfg(test)]

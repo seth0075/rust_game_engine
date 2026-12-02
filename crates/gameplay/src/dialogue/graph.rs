@@ -181,9 +181,24 @@ impl DialogueRegistry {
         self.0.insert(graph.id.clone(), graph);
         Ok(())
     }
+    pub(crate) fn replace(&mut self, graph: DialogueGraph) -> Result<(), DialogueError> {
+        graph.validate()?;
+        if !self.0.contains_key(&graph.id) {
+            return Err(DialogueError::Invalid(format!(
+                "unknown dialogue {:?}",
+                graph.id
+            )));
+        }
+        self.0.insert(graph.id.clone(), graph);
+        Ok(())
+    }
     /// Retrieves a graph.
     pub fn get(&self, id: &str) -> Option<&DialogueGraph> {
         self.0.get(id)
+    }
+    /// Iterates over graphs in identifier order.
+    pub fn iter(&self) -> impl Iterator<Item = &DialogueGraph> {
+        self.0.values()
     }
     /// Parses and registers a TOML file atomically.
     pub fn load_toml_str(&mut self, text: &str, source: &str) -> Result<usize, DialogueError> {

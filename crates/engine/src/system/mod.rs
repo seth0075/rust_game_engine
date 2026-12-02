@@ -173,6 +173,17 @@ pub struct Schedule {
     // cleared whenever a system is added.
     order: Option<Vec<Vec<usize>>>,
     updates_events: bool,
+    profiling: bool,
+    timings: Vec<SystemTiming>,
+}
+
+/// CPU time spent executing one system in the most recent schedule run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemTiming {
+    /// Registered system name.
+    pub name: String,
+    /// System execution time, excluding its conditions.
+    pub elapsed: std::time::Duration,
 }
 
 impl std::fmt::Debug for Schedule {
@@ -187,6 +198,19 @@ impl Schedule {
     /// Creates an empty schedule.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Enables or disables per-system timing. Disabled by default.
+    pub fn set_profiling(&mut self, enabled: bool) {
+        self.profiling = enabled;
+        if !enabled {
+            self.timings.clear();
+        }
+    }
+
+    /// Timings for systems executed in the latest run, including a failed system.
+    pub fn timings(&self) -> &[SystemTiming] {
+        &self.timings
     }
 
     /// Makes every run begin by advancing the world's event queues
@@ -230,12 +254,19 @@ impl Schedule {
 
     /// Runs every system once, stopping at the first error.
     pub fn run(&mut self, world: &mut World) -> Result<(), ScheduleError> {
+        self.timings.clear();
         self.ensure_order()?;
         if self.updates_events {
             world.update_events();
         }
         // Destructuring borrows the two fields separately.
-        let Self { systems, order, .. } = self;
+        let Self {
+            systems,
+            order,
+            profiling,
+            timings,
+            ..
+        } = self;
         let order = order.as_ref().expect("order was just resolved");
         for (stage, indices) in Stage::ALL.into_iter().zip(order) {
             for &i in indices {
@@ -243,13 +274,18 @@ impl Schedule {
                 if !config.conditions.iter_mut().all(|check| check(world)) {
                     continue;
                 }
-                config
-                    .system
-                    .run(world)
-                    .map_err(|source| ScheduleError::System {
+                let start = profiling.then(std::time::Instant::now);
+                let result = config.system.run(world);
+                if let Some(start) = start {
+                    timings.push(SystemTiming {
                         name: config.name.clone(),
-                        source,
-                    })?;
+                        elapsed: start.elapsed(),
+                    });
+                }
+                result.map_err(|source| ScheduleError::System {
+                    name: config.name.clone(),
+                    source,
+                })?;
             }
             // The synchronization point: queued spawns, despawns, and
             // component changes take effect before the next stage starts.

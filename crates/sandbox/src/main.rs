@@ -13,11 +13,15 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     // args_os preserves paths that are not valid Unicode; skip the program name.
     let mut args = std::env::args_os().skip(1);
-    let config_path = args.next();
+    let first = args.next();
+    let validate = first.as_deref() == Some(std::ffi::OsStr::new("--validate-assets"));
+    let config_path = if validate { args.next() } else { first };
     if args.next().is_some() {
-        return Err(
-            io::Error::new(io::ErrorKind::InvalidInput, "usage: sandbox [config.toml]").into(),
-        );
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "usage: sandbox [--validate-assets] [config.toml]",
+        )
+        .into());
     }
     // An Option is either Some(value) or None; match handles both cases.
     // The ? operator propagates a loading error instead of using defaults.
@@ -29,6 +33,11 @@ fn run() -> Result<(), Box<dyn Error>> {
     log::info!("Engine configuration: {config:?}");
     let atlas = Atlas::load(config.asset_root.join("sprites.toml"))?;
     let sandbox = sandbox::Sandbox::new(&atlas, &config.asset_root)?;
+    if validate {
+        sandbox::validate_assets(&config.asset_root)?;
+        println!("Sandbox assets validated.");
+        return Ok(());
+    }
     Engine::new(config)?.run_application(sandbox)?;
     Ok(())
 }

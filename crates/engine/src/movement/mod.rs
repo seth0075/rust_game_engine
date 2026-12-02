@@ -353,6 +353,34 @@ impl Character {
 }
 
 impl World {
+    /// Teleports an unparented character, resetting interpolation and velocity.
+    /// This does not check collision or map boundaries.
+    pub fn teleport_character(
+        &mut self,
+        entity: Entity,
+        position: Vec2,
+    ) -> Result<(), MovementError> {
+        self.require_alive(entity)?;
+        if !position.is_finite() {
+            return Err(MovementError::Overflow);
+        }
+        if self.parent(entity).is_some() {
+            return Err(MovementError::Parented);
+        }
+        self.query_one_mut::<(&mut Character, &mut Transform2d), _>(
+            entity,
+            |(character, transform)| {
+                character.previous = position;
+                character.position = position;
+                character.velocity = Vec2::ZERO;
+                character.state = MovementState::Idle;
+                transform.position = position;
+            },
+        )?
+        .ok_or(MovementError::MissingComponent("Character and Transform2d"))?;
+        Ok(())
+    }
+
     /// Makes an unparented entity a controllable character at its current position.
     ///
     /// The entity gets an identity [`Transform2d`] if it has none.

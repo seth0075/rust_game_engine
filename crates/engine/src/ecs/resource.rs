@@ -76,6 +76,13 @@ impl Resources {
         self.map.len()
     }
 
+    /// Names of the stored resource types, sorted alphabetically.
+    pub fn names(&self) -> Vec<&'static str> {
+        let mut names: Vec<_> = self.map.values().map(|cell| cell.name).collect();
+        names.sort_unstable();
+        names
+    }
+
     /// Whether no resources are stored.
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()

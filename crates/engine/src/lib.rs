@@ -20,6 +20,7 @@ mod assets;
 mod audio;
 mod camera;
 mod collision;
+mod debug;
 mod ecs;
 mod effects;
 mod graphics;
@@ -63,6 +64,10 @@ pub use collision::{
     Aabb, Axis, AxisSweep, BodyKind, Collider, CollisionError, CollisionEvent, CollisionEventKind,
     CollisionWorld, RayCell, RayHit, SpatialHash, TileMove, TileRayHit, grid_ray_cells,
 };
+pub use debug::{
+    Console, ConsoleError, ConsoleView, DebugDraw, DebugDrawError, DebugMetrics, Inspector,
+    InspectorAction, InspectorError, InspectorView, parse_command,
+};
 pub use ecs::{
     Access, Binder, BoxedError, CommandBuffer, CommandError, Component, ComponentRegistry, Driver,
     EcsError, Entities, Entity, EntityCommands, ErasedStorage, EventCursor, Events, Query,
@@ -74,7 +79,8 @@ pub use effects::{
 };
 pub use glam::{Mat4, Vec2};
 pub use graphics::{
-    DrawOptions, GraphicsError, Rectangle, RenderScene, RenderSpace, RenderStats, SpriteDrawCommand,
+    DrawOptions, GraphicsError, OffscreenRenderer, Rectangle, RenderScene, RenderSpace,
+    RenderStats, SpriteDrawCommand,
 };
 pub use grid::{Grid, GridCoord, GridError};
 pub use input::{
@@ -108,8 +114,8 @@ pub use scene::{
 pub use sprite::{Atlas, Sprite, SpriteError, Texture, TextureFilter, TextureRegion, WaterEffect};
 pub use system::{
     EntityAnimationEvent, Schedule, ScheduleError, Stage, System, SystemConfig, SystemError,
-    SystemResult, animation_system, asset_system, collision_system, movement_animation_system,
-    resource_exists,
+    SystemResult, SystemTiming, animation_system, asset_system, collision_system,
+    movement_animation_system, resource_exists,
 };
 pub use text::{
     Font, FontId, Fonts, GlyphMetrics, LineMetrics, PositionedGlyph, RasterGlyph, StyledChar, Text,

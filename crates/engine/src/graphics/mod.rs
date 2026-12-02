@@ -56,6 +56,11 @@ pub enum GraphicsError {
     /// The camera cannot be inverted for the lightmap.
     #[error("camera projection cannot be inverted for lighting")]
     InvalidLightingProjection,
+    /// The offscreen sprite renderer cannot draw the requested effects or legacy geometry.
+    #[error(
+        "offscreen sprite rendering does not support lighting, post-processing, or legacy geometry"
+    )]
+    UnsupportedOffscreenScene,
 }
 
 /// A rectangle rotated around its center.
@@ -438,6 +443,69 @@ type PlannedDraw<'a> = (&'a Sprite, Mat4, Option<Mat4>);
 
 fn plan_draws(scene: &RenderScene) -> (Vec<PlannedDraw<'_>>, usize, usize) {
     plan_draws_in_space(scene, None)
+}
+
+/// Renders the engine's sprite and primitive commands into a host-owned GPU view.
+///
+/// The caller owns the texture, device, and queue. Lighting, post-processing,
+/// and the legacy triangle and rectangle are not supported by this renderer.
+pub struct OffscreenRenderer {
+    sprites: SpriteRenderer,
+}
+
+impl OffscreenRenderer {
+    /// Creates a renderer for a texture view with the supplied format.
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        Self {
+            sprites: SpriteRenderer::new(device, format),
+        }
+    }
+
+    /// Draws a scene into `view`, clearing its previous contents.
+    pub fn render(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view: &wgpu::TextureView,
+        scene: &RenderScene,
+    ) -> Result<(), GraphicsError> {
+        if scene.triangle
+            || scene.rectangle.is_some()
+            || scene.lighting.is_some()
+            || scene.post_process.is_some()
+        {
+            return Err(GraphicsError::UnsupportedOffscreenScene);
+        }
+        let (draws, _, _) = plan_draws(scene);
+        self.sprites.prepare_draws(device, queue, &draws)?;
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("offscreen scene"),
+        });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("offscreen scene"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.1,
+                            g: 0.2,
+                            b: 0.3,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            self.sprites.draw(&mut pass);
+        }
+        queue.submit(Some(encoder.finish()));
+        Ok(())
+    }
 }
 
 fn plan_draws_in_space(

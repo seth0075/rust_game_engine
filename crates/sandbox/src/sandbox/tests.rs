@@ -46,6 +46,37 @@ fn bundled_atlas_loads_for_the_sandbox() {
 }
 
 #[test]
+fn asset_validation_checks_lazy_scene_and_map_files() {
+    fn copy_directory(source: &Path, destination: &Path) {
+        std::fs::create_dir_all(destination).unwrap();
+        for entry in std::fs::read_dir(source).unwrap() {
+            let entry = entry.unwrap();
+            let target = destination.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_directory(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("assets");
+    let directory = tempfile::tempdir().unwrap();
+    copy_directory(&source, directory.path());
+    validate_assets(directory.path()).unwrap();
+
+    std::fs::remove_file(directory.path().join(CAVE_FILE)).unwrap();
+    assert!(validate_assets(directory.path()).is_err());
+    std::fs::copy(source.join(CAVE_FILE), directory.path().join(CAVE_FILE)).unwrap();
+
+    std::fs::remove_file(directory.path().join(EXAMPLE_MAP_FILE)).unwrap();
+    assert!(validate_assets(directory.path()).is_err());
+}
+
+#[test]
 fn camera_mode_keeps_the_triangle_in_the_scene() {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")

@@ -65,6 +65,7 @@ pub enum Phase {
 }
 
 type RenderHook = Box<dyn FnMut(&World, &mut RenderScene) -> ApplicationResult>;
+type DebugHook = Box<dyn FnMut(&mut World, &mut Time, &mut Input) -> ApplicationResult>;
 
 /// Collects configuration, resources, and systems, then builds a [`Game`].
 pub struct EngineBuilder {
@@ -75,6 +76,7 @@ pub struct EngineBuilder {
     frame: Schedule,
     plugins: HashSet<String>,
     render: Vec<RenderHook>,
+    debug: Vec<DebugHook>,
 }
 
 impl EngineBuilder {
@@ -89,6 +91,7 @@ impl EngineBuilder {
             frame: Schedule::new().updates_events(true),
             plugins: HashSet::new(),
             render: Vec::new(),
+            debug: Vec::new(),
         }
     }
 
@@ -165,6 +168,16 @@ impl EngineBuilder {
         self
     }
 
+    /// Adds an opt-in developer callback that runs before rendering, even while
+    /// simulation is paused. It can process debugger input and request a step.
+    pub fn add_debug_hook(
+        &mut self,
+        hook: impl FnMut(&mut World, &mut Time, &mut Input) -> ApplicationResult + 'static,
+    ) -> &mut Self {
+        self.debug.push(Box::new(hook));
+        self
+    }
+
     /// Finishes setup.
     pub fn build(self) -> Game {
         Game {
@@ -174,6 +187,7 @@ impl EngineBuilder {
             fixed: self.fixed,
             frame: self.frame,
             render: self.render,
+            debug: self.debug,
             started: false,
         }
     }
@@ -187,10 +201,27 @@ pub struct Game {
     fixed: Schedule,
     frame: Schedule,
     render: Vec<RenderHook>,
+    debug: Vec<DebugHook>,
     started: bool,
 }
 
 impl Game {
+    /// Enables CPU profiling for startup, fixed, and frame schedules.
+    pub fn set_system_profiling(&mut self, enabled: bool) {
+        self.startup.set_profiling(enabled);
+        self.fixed.set_profiling(enabled);
+        self.frame.set_profiling(enabled);
+    }
+
+    /// Most recent system timings for a selected schedule.
+    pub fn system_timings(&self, phase: Phase) -> &[crate::SystemTiming] {
+        match phase {
+            Phase::Startup => self.startup.timings(),
+            Phase::Fixed => self.fixed.timings(),
+            Phase::Frame => self.frame.timings(),
+        }
+    }
+
     /// The configuration the game was built with.
     pub fn config(&self) -> &EngineConfig {
         &self.config
@@ -269,11 +300,14 @@ impl Application for Game {
 
     fn render_scene(
         &mut self,
-        _time: &mut Time,
-        _input: &mut Input,
+        time: &mut Time,
+        input: &mut Input,
         _alpha: f64,
         scene: &mut RenderScene,
     ) -> ApplicationResult {
+        for hook in &mut self.debug {
+            hook(&mut self.world, time, input)?;
+        }
         self.world.draw_sprites(scene)?;
         self.world.draw_text(scene)?;
         self.world.draw_ui(scene)?;

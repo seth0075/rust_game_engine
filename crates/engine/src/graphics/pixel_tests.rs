@@ -893,3 +893,81 @@ fn gpu_tilemap_renders_atlas_regions_and_layer_visibility() {
     objects.draw_sprites(&mut scene).unwrap();
     assert_eq!(render(&scene, &mut renderer), hidden);
 }
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn gpu_offscreen_renderer_draws_and_rejects_unsupported_geometry() {
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))
+            .expect("a GPU adapter is required for this test");
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&Default::default(), None)).unwrap();
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("offscreen test"),
+        size: wgpu::Extent3d {
+            width: 4,
+            height: 4,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&Default::default());
+    let mut scene = super::RenderScene::default();
+    scene
+        .draw_filled_rectangle(
+            super::Rectangle {
+                position: [0.0, 0.0],
+                size: [1.0, 1.0],
+                rotation: 0.0,
+            },
+            [1.0, 0.0, 0.0, 1.0],
+            super::DrawOptions::default(),
+        )
+        .unwrap();
+    let mut renderer = super::OffscreenRenderer::new(&device, wgpu::TextureFormat::Rgba8UnormSrgb);
+    renderer.render(&device, &queue, &view, &scene).unwrap();
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("offscreen readback"),
+        size: 256 * 4,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(256),
+                rows_per_image: Some(4),
+            },
+        },
+        wgpu::Extent3d {
+            width: 4,
+            height: 4,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit(Some(encoder.finish()));
+    let slice = buffer.slice(..);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |result| {
+        sender.send(result).unwrap()
+    });
+    device.poll(wgpu::Maintain::Wait);
+    receiver.recv().unwrap().unwrap();
+    let pixels = slice.get_mapped_range();
+    assert_eq!(&pixels[2 * 256 + 2 * 4..2 * 256 + 3 * 4], &[255, 0, 0, 255]);
+    drop(pixels);
+    buffer.unmap();
+    scene.draw_triangle();
+    assert!(matches!(
+        renderer.render(&device, &queue, &view, &scene),
+        Err(super::GraphicsError::UnsupportedOffscreenScene)
+    ));
+}

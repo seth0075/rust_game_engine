@@ -9,11 +9,15 @@
 #![deny(unreachable_pub)]
 
 mod audio;
+mod debug;
+#[cfg(test)]
+mod debug_tests;
 mod dialogue;
 mod economy;
 mod interaction;
 mod inventory;
 mod items;
+mod modding;
 mod navigation;
 mod npc;
 mod progression;
@@ -21,6 +25,7 @@ mod save;
 mod world_objects;
 mod world_simulation;
 pub use audio::{GameplayAudioError, GameplayAudioPlugin, sync_world_soundtrack};
+pub use debug::{draw_debug_interactions, draw_debug_path, register_gameplay_debug_commands};
 pub use dialogue::{
     Comparison, Cutscene, CutsceneCommand, CutsceneHost, CutsceneProgress, CutsceneStatus,
     DialogueAction, DialogueChoice, DialogueCondition, DialogueContext, DialogueEnvironment,
@@ -55,6 +60,12 @@ pub use items::{
     ItemEffectApplied, ItemEquipped, ItemError, ItemHandler, ItemId, ItemPlaced, ItemRegistry,
     ItemStack, ItemUseError, ItemUsed, ItemsPlugin, PlacementRules, Properties, PropertyValue,
     SpriteRef, UniqueId, UseRequest, UseResult, can_use_item, use_item,
+};
+pub use modding::{
+    CONTENT_SCHEMA_VERSION, ContentId, ContentKind, ContentPack, ModError, ModSettings,
+    PackContent, PackFiles, PackManifest, PackSet, SCRIPT_API_VERSION, ScriptAction,
+    ScriptItemHandler, ScriptMessage, ScriptRuntime, apply_script_actions,
+    dispatch_script_interaction, load_pack_content,
 };
 pub use navigation::{
     MapConnection, MapGraph, MapRoute, MapTravel, NavAlgorithm, NavError, NavGrid, NavPath,

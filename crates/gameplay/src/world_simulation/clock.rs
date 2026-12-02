@@ -396,6 +396,10 @@ pub struct GameTimeDelta {
 }
 
 impl GameTimeDelta {
+    pub(crate) fn can_add_pending(&self, amount: Duration) -> bool {
+        self.pending.checked_add(amount).is_some()
+    }
+
     fn add_pending(&mut self, amount: Duration) -> Result<(), SimulationError> {
         self.pending = self
             .pending

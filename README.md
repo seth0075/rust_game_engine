@@ -43,6 +43,43 @@ The workspace defines development and release profiles using Cargo's standard
 optimization and debug-information settings. `cargo run` uses the development
 profile; add `--release` to use the release profile.
 
+## Production checks and profiling
+
+The CI workflow runs formatting, Clippy, workspace tests, and sandbox asset
+validation on Windows, Linux, and macOS. Run the same checks from the workspace
+root:
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo run -p sandbox --locked -- --validate-assets
+```
+
+The headless asset check loads the sandbox's startup assets, bundled dialogue,
+scenes and their prefabs, the example Tiled map, item sprite regions and
+placeable prefabs, and checks recipe and processing item references. It accepts
+an optional configuration path after `--validate-assets`. It is not a general
+validator for arbitrary games or a complete packaging pipeline.
+
+To compare repeatable, synthetic CPU workloads and allocation traffic:
+
+```powershell
+cargo bench -p gameplay --bench production --locked
+```
+
+The benchmark covers 10,000-entity ECS updates and spatial queries, plus
+pathfinding on an 80-by-80 grid. It reports allocation calls and requested
+bytes across each measured run, not live or peak memory. Results vary with the
+machine and are not GPU timings. System profiling can be enabled using
+`Schedule::set_profiling`; rendering statistics measure CPU-side work and draw
+calls, not GPU frame times. GPU-dependent tests remain opt-in, and CI does not
+replace testing graphical behavior on actual devices.
+
+Use the checked-in lockfile with `--locked` for consistent dependency
+resolution, for example `cargo build --workspace --release --locked`. This
+alone does not guarantee bit-for-bit reproducible binaries or bundle assets.
+
 ## Configuration and logging
 
 The sandbox uses `EngineConfig::default()` when no file is supplied. To load a
@@ -1861,3 +1898,185 @@ automatically captured or reconstructed; applications need their own
 serializable snapshots and restoration logic in `resources` or `components`.
 Map removal, entity creation, missing-content substitution, and reference
 resolution likewise require host-specific integration.
+
+## Debugging and inspection
+
+These developer tools are opt-in. Do not expose a developer console in a
+production build unless the game deliberately wants players to execute its
+commands. No debug UI or keyboard shortcut is installed in the sandbox.
+
+`DebugDraw` submits world-space outlines on a caller-selected layer. Its
+`tiles`, `entities`, `aabb`, `camera`, `lights`, `circle`, and `path` methods
+cover grids, transformed sprite bounds, collider boxes, cameras, light radii,
+shadow blockers, and arbitrary paths. Gameplay additionally provides
+`draw_debug_interactions` and `draw_debug_path`. Choose a suitable line
+thickness for world units and submit the geometry every frame. Debug geometry
+uses the normal world render pipeline, including lighting and post-processing;
+screen-space UI is still drawn above it. `tiles` caps each request at 4096
+cells, so pass a visible subset for large maps.
+
+`DebugMetrics::sample` collects real FPS and frame time, entity and component
+counts, and optionally render statistics, tracked asset count, system timings,
+and a host-provided memory estimate. `build_overlay` creates a UI panel using
+the current theme; the host places, refreshes, and removes it. Asset count is
+the asset manager's tracked entry count, including pending and failed loads.
+Memory is not measured automatically. Enable `Schedule::set_profiling` or
+`Game::set_system_profiling` to collect CPU system execution times. Timings
+exclude conditions and GPU execution, and represent the latest schedule run.
+
+`Console::register_engine_commands` adds `spawn <x> <y>`,
+`teleport <index:generation> <x> <y>`, `pause`, `resume`, and `step`.
+Spawn creates a basic object rather than a game-specific prefab. Teleporting a
+character resets its velocity and interpolation without testing collisions.
+`gameplay::register_gameplay_debug_commands` adds
+`grant <persistent_id> <item_id> <quantity>`, `time_skip <minutes>` (up to
+1440), and `flag <name>`. These require the appropriate gameplay resources and,
+for `grant`, a unique persistent entity ID and inventory. Grant accepts one
+valid stack and fails without changing the inventory if it cannot fit.
+`Console::register` accepts custom handlers. Arguments support quotes and
+backslash escapes; parse and command errors are returned and appear in the
+bounded output log. `history` and `autocomplete` expose data for the host to
+implement keyboard navigation/completion.
+
+`ConsoleView::build` creates a panel with recent output and a text input;
+pass widget events to `handle_events` and rebuild the panel to show new output.
+`Inspector` lists component types through `World::registry`, and the world
+exposes resource names. Register explicit component/resource readers and
+validated editors for values that are safe to inspect or modify.
+`InspectorView::build` lists entities, attached types, registered values, and
+pause/step buttons; its actions are delivered to the host, which applies
+selection and time changes. Edits are applied through `Inspector::edit`; the
+panel does not create generic editing widgets for arbitrary Rust types.
+
+`Time::request_step` requires a paused clock and schedules one variable update
+and one fixed update at the next frame, remaining paused afterward. Repeated
+requests before that frame coalesce. A debugger must still process its own
+input while paused: ordinary game frame systems do not run during a pause.
+`EngineBuilder::add_debug_hook` runs before every render, including paused
+frames, and receives the world, time, and input for this purpose. When executing
+the console's time commands from that hook, use `world.lend_resource(time,
+|world| console.execute(world, command))` so the commands see the live clock.
+Games must update debugger UI and handle its events in that hook (or their own
+`Application::render_scene`), without also advancing ordinary gameplay UI
+twice. Window minimization still suspends the engine's frame loop.
+
+## Editor (early foundation)
+
+Run `cargo run -p editor`. Enter a project directory and choose **Create
+project** or **Open project**. A project stores its settings in
+`.game-editor.toml` and reads content from its `assets` directory. To use the
+repository's example scene, create a project in the repository root, enter
+`scenes/meadow.toml`, and open the scene. Creating a project will not replace
+an existing settings file.
+
+The scene hierarchy supports adding and deleting nodes, nested prefabs,
+undo/redo, and editing a selected node's prefab TOML (including its components).
+Apply or discard text edits before changing selection. Scene saves use a
+temporary file and refuse to overwrite externally modified files. Camera pan
+and zoom can be persisted with **Save settings**.
+
+The viewport uses the engine's sprite renderer and built-in prefab components.
+Drag to pan and use the zoom control. Reload preview to pick up changed asset
+files; errors, including unregistered game-specific components, are shown in
+the viewport. Lighting, post-processing, and legacy geometry are not supported
+by the offscreen renderer. This is not yet a play mode: it does not run game
+systems. Tilemap editing, specialized asset/gameplay editors, and the remaining
+Chapter 37 features are not implemented yet.
+
+## Content packs and scripts
+
+The gameplay crate provides opt-in pack loading. Put each pack in its own
+directory under a shared packs directory, with a `pack.toml` such as:
+
+```toml
+id = "orchard"
+version = "1.0.0"
+schema_version = 1
+script_api_version = 1
+
+[dependencies]
+base_pack = "^1.0"
+
+[content]
+items = ["items.toml"]
+recipes = ["recipes.toml"]
+dialogues = ["dialogue.toml"]
+maps = ["maps/orchard.json"]
+characters = ["characters/gardener.toml"]
+patches = ["patches.toml"]
+scripts = ["scripts/behavior.rhai"]
+```
+
+Omit dependencies or file lists that do not apply. Pack IDs use lowercase
+letters, digits, and underscores. Content IDs use the pack ID followed by
+dot-separated lowercase segments, such as `orchard.apple`; item, recipe, and
+dialogue files use the existing `[[items]]`, `[[recipes]]`, and `[[dialogues]]`
+formats, with fully qualified IDs. Dependencies use semver requirements.
+`PackSet::discover` checks versions and dependencies and orders enabled packs
+deterministically. `ModSettings` stores disabled IDs and game-defined
+configuration; `load` and `save` persist it. The game decides how to present
+enable/disable controls and pass configuration to scripts.
+
+`load_pack_content` validates and atomically updates the supplied item, recipe,
+and dialogue registries. It reports duplicate IDs and returns canonical map and
+character file paths keyed by pack ID and file stem. The host must load those
+files and construct NPC definitions; existing NPC definitions are code-backed.
+The loader also validates recipe item references.
+
+A patch file has one or more entries like:
+
+```toml
+[[patches]]
+kind = "item"                 # item, recipe, or dialogue
+target = "base_pack.apple"
+path = "name"                 # dot-separated table keys
+op = "set"                    # set or remove
+value = "Red apple"           # omit for remove
+```
+
+Patching another pack's definition requires a direct dependency. A patch can
+also target a preexisting host definition. Overlapping edits by different packs
+are reported as conflicts, IDs cannot be patched, and array indexing is not
+supported. A failed load leaves all three registries unchanged.
+
+The host can create `ScriptRuntime::load(&packs)`, subscribe a script ID such
+as `orchard.behavior` to an event, then call `dispatch` with that event and a
+string-to-string context. For example, `scripts/behavior.rhai` might contain:
+
+```rhai
+fn on_event(event, context) {
+    if event == "interaction" {
+        [#{ type: "set_flag", name: "orchard.visited", value: true },
+         #{ type: "emit", name: "orchard.sparkle" }]
+    } else {
+        []
+    }
+}
+```
+
+The host can pass the returned actions to `apply_script_actions`; it applies
+flag and variable changes atomically and returns emitted event names for the
+host to handle. Scripts cannot directly mutate the world. For interactions,
+subscribe to `interaction` and pass performed events to
+`dispatch_script_interaction`, then apply the returned actions. The host must
+read and forward those events.
+
+For item behavior, subscribe a script to an event, wrap the runtime in an
+`Arc`, and register `ScriptItemHandler::new(runtime, event, consumed)` in
+`ItemBehaviors` under the custom action name used by the item. Install a
+`GameState` resource and register `ScriptMessage` events on the world first.
+The handler runs the script during use, applies flag and variable changes, and
+sends messages for the host to handle. Runtime and parse errors are returned
+with script context.
+
+Rhai is initialized without filesystem, process, network, module-import,
+dynamic-eval, or sleep functions. Each invocation has a 20,000-operation limit;
+source size, call depth, expression depth, variables, functions, strings,
+arrays, and maps are also bounded. These in-process limits are not an OS-level
+security sandbox or a guarantee against all resource exhaustion; use process
+isolation for untrusted mods requiring a stronger boundary.
+
+`PackSet::record_in_save` stores exact enabled versions in the reserved save
+resource `rust_game_engine.mod_packs`. `check_save` reports missing or changed
+packs without modifying the save; `None` means no pack list was recorded. The
+host must present the report and choose whether to continue restoring a save.

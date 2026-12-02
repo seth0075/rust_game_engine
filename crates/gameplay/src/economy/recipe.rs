@@ -146,6 +146,18 @@ impl RecipeRegistry {
         Ok(())
     }
 
+    pub(crate) fn replace(&mut self, recipe: RecipeDefinition) -> Result<(), EconomyError> {
+        validate_recipe(&recipe)?;
+        if !self.recipes.contains_key(&recipe.id) {
+            return Err(EconomyError::InvalidDefinition {
+                id: recipe.id.as_str().to_owned(),
+                reason: "cannot replace an unknown recipe".into(),
+            });
+        }
+        self.recipes.insert(recipe.id.clone(), recipe);
+        Ok(())
+    }
+
     /// Finds a recipe by stable identifier.
     pub fn get(&self, id: &str) -> Option<&RecipeDefinition> {
         self.recipes.get(&RecipeId(id.to_owned()))

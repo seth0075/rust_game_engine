@@ -10,13 +10,13 @@ use plugin::SandboxPlugin;
 
 use rust_game_engine::{
     Anchor, AnimationController, ApplicationResult, AssetManager, Atlas, BodyKind, Camera2d,
-    CameraRenderMode, Character, Collider, CompositeAnimator, DefaultPlugins, Direction,
-    EngineBuilder, EngineConfig, Entity, EventCursor, FontId, Fonts, Game, Grid, GridCoord,
-    InputContext, KeyCode, LoadedMap, MenuConfig, MovementConfig, Placement, Rectangle,
-    SceneDescriptor, SceneManager, Sprite, SpriteLayer, TextStyle, TextureFilter, Theme,
-    TileCollision, TileDefinition, TileId, TileProperties, Tilemap, Tileset, Transform2d,
-    Transition, Ui, UiAction, UiEdges, UiId, UiInputMode, UiLayout, UiNode, UiText, Vec2,
-    WidgetEvent, World,
+    CameraRenderMode, Character, Collider, CompositeAnimator, DataFile, DataLoader, DefaultPlugins,
+    Direction, EngineBuilder, EngineConfig, Entity, EventCursor, FontId, Fonts, Game, Grid,
+    GridCoord, InputContext, KeyCode, LoadedMap, MenuConfig, MovementConfig, Placement, Prefab,
+    PrefabRegistry, Rectangle, SceneDef, SceneDescriptor, SceneManager, Sprite, SpriteLayer,
+    TextStyle, TextureFilter, Theme, TileCollision, TileDefinition, TileId, TileProperties,
+    Tilemap, Tileset, Transform2d, Transition, Ui, UiAction, UiEdges, UiId, UiInputMode, UiLayout,
+    UiNode, UiText, Vec2, WidgetEvent, World,
 };
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -25,6 +25,46 @@ use std::time::Duration;
 const PLAYER_CONTEXT: &str = "sandbox_player";
 const MEADOW: &str = "meadow";
 const CAVE: &str = "cave";
+const MEADOW_FILE: &str = "scenes/meadow.toml";
+const CAVE_FILE: &str = "scenes/cave.toml";
+const EXAMPLE_MAP_FILE: &str = "example-map.json";
+
+/// Checks assets that are loaded lazily after the sandbox starts.
+pub(super) fn validate_assets(root: &Path) -> Result<(), Box<dyn Error>> {
+    let mut items = gameplay::ItemRegistry::new();
+    items.load_file(root.join("items.toml"))?;
+    let mut recipes = gameplay::RecipeRegistry::new();
+    recipes.load_file(root.join("recipes.toml"))?;
+    recipes.validate_items(&items)?;
+    let mut processing = gameplay::ProcessingRegistry::new();
+    processing.load_file(root.join("processing.toml"))?;
+    processing.validate_items(&items)?;
+    gameplay::DialogueRegistry::new().load_file(root.join("dialogue.toml"))?;
+
+    let mut assets = AssetManager::new(root);
+    assets.register_loader(DataLoader::<Prefab>::new());
+    assets.register_loader(DataLoader::<SceneDef>::new());
+    let registry = PrefabRegistry::with_builtins();
+    for item in items.iter() {
+        if let Some(sprite) = &item.sprite {
+            Atlas::load(root.join(&sprite.atlas))?.region(&sprite.region)?;
+        }
+        if let Some(gameplay::ItemAction::Place { prefab }) = &item.action {
+            registry.validate(&mut assets, &Prefab::from_path(prefab))?;
+        }
+    }
+    for path in [MEADOW_FILE, CAVE_FILE] {
+        let handle = assets.load::<DataFile<SceneDef>>(path)?;
+        let scene = assets.shared(&handle).ok_or_else(|| {
+            std::io::Error::other(format!("scene {path} was not available after loading"))
+        })?;
+        for prefab in &scene.0.entities {
+            registry.validate(&mut assets, prefab)?;
+        }
+    }
+    LoadedMap::load_tiled(root.join(EXAMPLE_MAP_FILE))?;
+    Ok(())
+}
 
 // A custom gameplay event: something asked the player to wave.
 #[derive(Debug, Clone, Copy)]
@@ -242,8 +282,8 @@ impl Sandbox {
             // Edit an asset file while the sandbox runs and it reloads itself.
             assets.set_hot_reload(Some(Duration::from_millis(500)));
             let mut scenes = world.resource_mut::<SceneManager>()?;
-            scenes.register(MEADOW, SceneDescriptor::file("scenes/meadow.toml"))?;
-            scenes.register(CAVE, SceneDescriptor::file("scenes/cave.toml"))?;
+            scenes.register(MEADOW, SceneDescriptor::file(MEADOW_FILE))?;
+            scenes.register(CAVE, SceneDescriptor::file(CAVE_FILE))?;
         }
         // The player is one entity whose behavior comes entirely from its components.
         let player_world = game.world_mut();
@@ -369,7 +409,7 @@ impl Sandbox {
             tilemap,
             tilemap_mode: false,
             detail_layer,
-            example_map_path: asset_root.join("example-map.json"),
+            example_map_path: asset_root.join(EXAMPLE_MAP_FILE),
             loaded_map: None,
             loaded_map_mode: false,
             objects,

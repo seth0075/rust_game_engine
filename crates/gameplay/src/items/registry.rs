@@ -53,6 +53,15 @@ impl ItemRegistry {
         Ok(())
     }
 
+    pub(crate) fn replace(&mut self, definition: ItemDefinition) -> Result<(), ItemError> {
+        definition.validate()?;
+        if !self.items.contains_key(&definition.id) {
+            return Err(ItemError::UnknownItem(definition.id.as_str().to_owned()));
+        }
+        self.items.insert(definition.id.clone(), definition);
+        Ok(())
+    }
+
     /// Looks up a definition.
     pub fn get(&self, id: &str) -> Option<&ItemDefinition> {
         self.items.get(id)

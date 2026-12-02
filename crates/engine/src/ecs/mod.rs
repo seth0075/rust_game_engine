@@ -223,6 +223,11 @@ impl World {
         &self.components
     }
 
+    /// Names of all currently stored resource types.
+    pub fn resource_names(&self) -> Vec<&'static str> {
+        self.resources.names()
+    }
+
     /// Registers a component type ahead of its first use.
     pub fn register<T: Component>(&mut self) {
         self.components.register::<T>();

@@ -123,22 +123,15 @@ impl NavGrid {
         self.grid.index_of(tile).ok_or(NavError::OutOfBounds(tile))
     }
 
-    fn neighbors(&self, tile: GridCoord, diagonal: bool) -> Vec<GridCoord> {
-        let candidates = if diagonal {
-            self.grid.neighbors8(tile)
-        } else {
-            self.grid.neighbors4(tile)
-        };
-        candidates
-            .into_iter()
-            .filter(|next| {
-                self.is_walkable(*next)
-                    && (next.x == tile.x
-                        || next.y == tile.y
-                        || (self.is_walkable(GridCoord::new(next.x, tile.y))
-                            && self.is_walkable(GridCoord::new(tile.x, next.y))))
-            })
-            .collect()
+    fn neighbors(&self, tile: GridCoord, diagonal: bool) -> impl Iterator<Item = GridCoord> + '_ {
+        self.grid.neighbors8_iter(tile).filter(move |next| {
+            (diagonal || next.x == tile.x || next.y == tile.y)
+                && self.is_walkable(*next)
+                && (next.x == tile.x
+                    || next.y == tile.y
+                    || (self.is_walkable(GridCoord::new(next.x, tile.y))
+                        && self.is_walkable(GridCoord::new(tile.x, next.y))))
+        })
     }
 
     /// Finds a path, or `None` when blocked or unreachable. Both endpoints

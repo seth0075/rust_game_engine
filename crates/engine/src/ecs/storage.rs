@@ -222,6 +222,29 @@ impl ComponentRegistry {
         names
     }
 
+    /// Registered component names and their current instance counts.
+    pub fn counts(&self) -> Vec<(&'static str, usize)> {
+        let mut counts: Vec<_> = self
+            .map
+            .values()
+            .map(|r| (r.name, r.storage.len()))
+            .collect();
+        counts.sort_unstable_by_key(|entry| entry.0);
+        counts
+    }
+
+    /// Names of component types attached to an entity.
+    pub fn names_for(&self, entity: Entity) -> Vec<&'static str> {
+        let mut names: Vec<_> = self
+            .map
+            .values()
+            .filter(|entry| entry.storage.contains(entity))
+            .map(|entry| entry.name)
+            .collect();
+        names.sort_unstable();
+        names
+    }
+
     /// The typed storage for `T`, if registered.
     pub fn storage<T: Component>(&self) -> Option<&SparseSet<T>> {
         self.map

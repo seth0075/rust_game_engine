@@ -183,13 +183,25 @@ impl Grid {
     /// In-bounds cardinal neighbors, in east, north, west, south order.
     /// An out-of-bounds starting coordinate has no neighbors.
     pub fn neighbors4(&self, coord: GridCoord) -> Vec<GridCoord> {
-        self.neighbors(coord, &[(1, 0), (0, 1), (-1, 0), (0, -1)])
+        self.neighbors4_iter(coord).collect()
     }
 
     /// In-bounds cardinal and diagonal neighbors, counterclockwise from east.
     /// An out-of-bounds starting coordinate has no neighbors.
     pub fn neighbors8(&self, coord: GridCoord) -> Vec<GridCoord> {
-        self.neighbors(
+        self.neighbors8_iter(coord).collect()
+    }
+
+    /// Iterates over cardinal neighbors in the same order as [`Self::neighbors4`]
+    /// without allocating a vector.
+    pub fn neighbors4_iter(&self, coord: GridCoord) -> impl Iterator<Item = GridCoord> + '_ {
+        self.neighbors_iter(coord, &[(1, 0), (0, 1), (-1, 0), (0, -1)])
+    }
+
+    /// Iterates over cardinal and diagonal neighbors in the same order as
+    /// [`Self::neighbors8`] without allocating a vector.
+    pub fn neighbors8_iter(&self, coord: GridCoord) -> impl Iterator<Item = GridCoord> + '_ {
+        self.neighbors_iter(
             coord,
             &[
                 (1, 0),
@@ -204,18 +216,20 @@ impl Grid {
         )
     }
 
-    fn neighbors(&self, coord: GridCoord, offsets: &[(i32, i32)]) -> Vec<GridCoord> {
-        if !self.contains(coord) {
-            return Vec::new();
-        }
-        offsets
-            .iter()
-            .filter_map(|&(dx, dy)| {
-                // checked_add keeps coordinates at i32's edges from wrapping.
-                let neighbor = GridCoord::new(coord.x.checked_add(dx)?, coord.y.checked_add(dy)?);
-                self.contains(neighbor).then_some(neighbor)
-            })
-            .collect()
+    fn neighbors_iter(
+        &self,
+        coord: GridCoord,
+        offsets: &'static [(i32, i32)],
+    ) -> impl Iterator<Item = GridCoord> + '_ {
+        let valid_start = self.contains(coord);
+        offsets.iter().filter_map(move |&(dx, dy)| {
+            if !valid_start {
+                return None;
+            }
+            // checked_add keeps coordinates at i32's edges from wrapping.
+            let neighbor = GridCoord::new(coord.x.checked_add(dx)?, coord.y.checked_add(dy)?);
+            self.contains(neighbor).then_some(neighbor)
+        })
     }
 }
 
@@ -385,6 +399,22 @@ mod tests {
             edge.neighbors8(GridCoord::new(i32::MAX, i32::MIN)),
             vec![GridCoord::new(i32::MAX - 1, i32::MIN)]
         );
+        assert_eq!(
+            edge.neighbors8_iter(GridCoord::new(i32::MAX, i32::MIN))
+                .collect::<Vec<_>>(),
+            vec![GridCoord::new(i32::MAX - 1, i32::MIN)]
+        );
+        assert_eq!(
+            grid.neighbors4_iter(GridCoord::new(0, 0))
+                .collect::<Vec<_>>(),
+            vec![
+                GridCoord::new(1, 0),
+                GridCoord::new(0, 1),
+                GridCoord::new(-1, 0),
+                GridCoord::new(0, -1)
+            ]
+        );
+        assert_eq!(grid.neighbors8_iter(GridCoord::new(-2, -1)).count(), 0);
     }
 
     #[test]

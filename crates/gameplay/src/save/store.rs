@@ -281,7 +281,7 @@ impl Drop for Temporary {
     }
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
     let parent = path
         .parent()
         .ok_or_else(|| SaveError::Invalid("save path has no parent".into()))?;
