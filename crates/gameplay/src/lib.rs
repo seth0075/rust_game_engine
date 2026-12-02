@@ -8,12 +8,21 @@
 //! the `unreachable_pub` lint turns an accidentally public item into an error.
 #![deny(unreachable_pub)]
 
+mod dialogue;
 mod economy;
 mod interaction;
 mod inventory;
 mod items;
+mod navigation;
+mod npc;
 mod world_objects;
 mod world_simulation;
+pub use dialogue::{
+    Comparison, Cutscene, CutsceneCommand, CutsceneHost, CutsceneProgress, CutsceneStatus,
+    DialogueAction, DialogueChoice, DialogueCondition, DialogueContext, DialogueEnvironment,
+    DialogueError, DialogueGraph, DialogueInput, DialogueNode, DialogueRegistry, DialogueSession,
+    DialogueStep, DialogueTransition, DialogueView, GameState, register_dialogue_screen,
+};
 pub use economy::{
     EconomyError, EconomyPlugin, GameplayMenu, Ingredient, MenuAction, Merchant, MerchantOffer,
     MerchantRestocked, PricingRules, ProcessingBlocked, ProcessingCompleted, ProcessingJob,
@@ -42,6 +51,16 @@ pub use items::{
     ItemEffectApplied, ItemEquipped, ItemError, ItemHandler, ItemId, ItemPlaced, ItemRegistry,
     ItemStack, ItemUseError, ItemUsed, ItemsPlugin, PlacementRules, Properties, PropertyValue,
     SpriteRef, UniqueId, UseRequest, UseResult, can_use_item, use_item,
+};
+pub use navigation::{
+    MapConnection, MapGraph, MapRoute, MapTravel, NavAlgorithm, NavError, NavGrid, NavPath,
+    PathFollower, PathStatus, TravelLocation, follow_path, manhattan_distance,
+};
+pub use npc::{
+    AiContext, AiParameters, Behavior, BehaviorCondition, BehaviorNode, BehaviorTransition, Npc,
+    NpcBrain, NpcDefinition, NpcError, NpcRegistry, NpcSave, NpcSchedule, NpcScheduleEntry,
+    NpcTarget, NpcTick, NpcUpdate, TreeOutcome, choose_target, evaluate_tree, restore_npc,
+    save_npc, spawn_npc, update_npc,
 };
 pub use world_objects::{
     Collector, DamageOutcome, Footprint, ItemPickedUp, ObjectCollision, ObjectDamaged,

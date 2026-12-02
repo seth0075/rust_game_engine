@@ -1147,6 +1147,88 @@ crystal example.
   rather than automatic persistence or catch-up; daily resets and resource
   generators are opt-in components; the sandbox window was not run.
 
+## Pathfinding and navigation
+
+The `gameplay` crate provides an opt-in navigation grid. Build a `NavGrid`
+from a `Tilemap`, set positive per-tile costs, and call `refresh_tiles` or
+`refresh_objects` after the corresponding world data changes. Object refresh
+uses the solid footprints of all live `WorldObject` entities in that world;
+the application must keep its grid and object data scoped to the same map.
+
+`find_path` supports breadth-first search (fewest steps), Dijkstra, and A*.
+Diagonal movement is optional and cannot cut blocked corners. Paths include
+both endpoints; unreachable destinations return `None`. Diagonal steps cost
+the same as cardinal steps entering the same tile.
+
+Attach a `PathFollower` to an entity with a `Character` and call `follow_path`
+each fixed update. Supply nearby occupied cells to replan around moving
+obstacles. Set an arrival radius below half the smallest tile dimension and
+choose it for the character's speed, acceleration, and fixed timestep. This
+is grid-based avoidance, not a replacement for dynamic collision physics.
+
+`MapGraph` stores directed exits and entrances and finds routes by number of
+map transitions. `MapTravel` tracks timed transit even when maps are unloaded.
+The host must walk entities to each exit, start and advance transitions,
+load or persist maps as needed, and place the entity at the destination;
+map routes do not check local reachability between entrances and exits. These
+APIs are not yet wired into an automatic NPC or scene-loading system.
+
+## NPCs and AI
+
+The `gameplay` crate provides opt-in NPC definitions and runtime components.
+Register each unique character in `NpcRegistry` with its name, animation set,
+sprite size, movement settings, optional collider, schedule and AI parameters.
+`spawn_npc` creates its character, sprite, animator, interactor and brain;
+`save_npc` and `restore_npc` serialize identity, map, position and custom
+string data. A character id can be spawned only once per world.
+
+`NpcSchedule` selects daily activities by time, condition and priority;
+entries repeat across midnight. Conditions can use weather and event tags.
+`AiContext::from_world` reads the game clock and global/map conditions.
+`NpcBrain` supports prioritized state transitions and temporary interruptions;
+ending an interruption reselects the current schedule. Its optional immediate
+behavior tree overrides the normal state, but not an explicit interruption.
+Use `perceive` to select the closest candidate within the configured range.
+
+Call `update_npc` on each fixed step with the current map's navigation grid,
+context, nearby obstacles, seeded RNG and optional tilemap. Idle, wandering,
+same-map destinations and interaction requests are supported. Near and distant
+decision intervals throttle AI decisions without skipping movement updates.
+Tile-aware movement requires a collider, and interaction behaviors require
+the interaction event queues (normally installed by `InteractionPlugin`).
+The configured arrival radius must be less than half the smallest tile size.
+
+NPC updates, persistence and cross-map travel remain host-driven: the caller
+supplies candidate targets and context, handles activities and interaction
+results, moves NPCs between maps when `required_map` is returned, and saves
+and restores entities for unloaded maps. Saves do not include active paths,
+state-machine transitions or in-progress interactions. NPCs are not yet
+automatically spawned or controlled in the sandbox.
+
+## Dialogue and scripted sequences
+
+The `gameplay` crate can load validated TOML dialogue graphs through
+`DialogueRegistry`; see `assets/dialogue.toml`. Nodes contain speaker and
+portrait identifiers, text, conditional choices and transitions, and actions.
+`GameState` stores serializable boolean flags and integer variables. Conditions
+can also query an inventory, game time, weather, world tags and NPC data.
+
+`DialogueSession` applies entry and choice actions, reveals Unicode characters
+over time, and reports game-defined actions to the caller. Use
+`register_dialogue_screen` and pass its id to the session for modal input
+capture; screen operations are applied by the engine's next screen update.
+`DialogueView` builds a basic panel, updates text and choice buttons, and
+maps widget presses to session inputs. The host resolves portrait identifiers,
+forwards button actions, and closes or cancels the session when appropriate.
+
+`Cutscene` runs sequences, waits and parallel branches. Movement, animation,
+camera, dialogue and object-creation commands are delegated to a
+game-specific `CutsceneHost`; no engine-backed host is included yet. The host
+must lock and restore input and clean up its active commands. Skipping cancels
+started commands and does **not** execute later actions. On an update error,
+call `skip` to perform cleanup. Neither dialogue nor cutscenes are wired into
+the sandbox automatically.
+
 ## Game objects and transforms
 
 Game objects are [entities](#entity-component-system) in a `World`; there is no

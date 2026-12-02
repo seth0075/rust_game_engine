@@ -1,0 +1,45 @@
+[[dialogues]]
+id = "mira.greeting"
+start = "hello"
+
+[[dialogues.nodes]]
+id = "hello"
+speaker = "Mira"
+portrait = "mira"
+text = "Hello! Would you like to explore the meadow?"
+
+[[dialogues.nodes.actions]]
+type = "set_flag"
+name = "met_mira"
+value = true
+
+[[dialogues.nodes.choices]]
+text = "Yes, let's go."
+target = "agree"
+condition = { type = "always" }
+
+[[dialogues.nodes.choices.actions]]
+type = "add_variable"
+name = "friendship"
+value = 1
+
+[[dialogues.nodes.choices]]
+text = "Maybe later."
+target = "later"
+condition = { type = "always" }
+
+[[dialogues.nodes]]
+id = "agree"
+speaker = "Mira"
+portrait = "mira"
+text = "Great! I'll meet you there."
+
+[[dialogues.nodes.actions]]
+type = "emit"
+name = "meet_mira_in_meadow"
+
+[[dialogues.nodes]]
+id = "later"
+speaker = "Mira"
+portrait = "mira"
+text = "No problem. See you around!"
