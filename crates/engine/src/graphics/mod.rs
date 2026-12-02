@@ -5,6 +5,7 @@ use winit::dpi::PhysicalSize;
 use winit::window::Window;
 
 mod commands;
+mod lighting;
 mod pixel;
 #[cfg(test)]
 mod pixel_tests;
@@ -15,6 +16,7 @@ pub(crate) use commands::visible as sprite_visible;
 pub(crate) use commands::visible_with_model as model_visible;
 use commands::{Command, CommandQueue};
 pub use commands::{DrawOptions, RenderSpace, SpriteDrawCommand};
+use lighting::LightRenderer;
 use pixel::PixelRenderer;
 
 /// Failures while initializing the GPU or presenting a frame.
@@ -51,6 +53,9 @@ pub enum GraphicsError {
     /// The decoded image is larger than the device supports.
     #[error("texture size {size:?} exceeds the device's maximum dimension {max}")]
     TextureTooLarge { size: [u32; 2], max: u32 },
+    /// The camera cannot be inverted for the lightmap.
+    #[error("camera projection cannot be inverted for lighting")]
+    InvalidLightingProjection,
 }
 
 /// A rectangle rotated around its center.
@@ -90,9 +95,26 @@ pub struct RenderScene {
     rectangle: Option<Rectangle>,
     commands: CommandQueue,
     camera: Option<Camera2d>,
+    lighting: Option<crate::Lighting>,
+    post_process: Option<crate::PostProcess>,
 }
 
 impl RenderScene {
+    /// Enables lighting for this frame; screen-space UI remains unlit.
+    pub fn set_lighting(&mut self, lighting: crate::Lighting) {
+        self.lighting = Some(lighting);
+    }
+
+    /// Returns lighting configured for this frame, if any.
+    pub fn lighting(&self) -> Option<&crate::Lighting> {
+        self.lighting.as_ref()
+    }
+
+    /// Enables world-only color grading for this frame.
+    pub fn set_post_process(&mut self, post_process: crate::PostProcess) {
+        self.post_process = Some(post_process);
+    }
+
     /// Requests the built-in colored triangle.
     ///
     /// With a camera, its normalized coordinates are scaled by half the
@@ -415,6 +437,13 @@ fn triangle_transform(camera: Option<&Camera2d>) -> Mat4 {
 type PlannedDraw<'a> = (&'a Sprite, Mat4, Option<Mat4>);
 
 fn plan_draws(scene: &RenderScene) -> (Vec<PlannedDraw<'_>>, usize, usize) {
+    plan_draws_in_space(scene, None)
+}
+
+fn plan_draws_in_space(
+    scene: &RenderScene,
+    space: Option<RenderSpace>,
+) -> (Vec<PlannedDraw<'_>>, usize, usize) {
     let view_projection = scene
         .camera
         .as_ref()
@@ -424,6 +453,9 @@ fn plan_draws(scene: &RenderScene) -> (Vec<PlannedDraw<'_>>, usize, usize) {
     let mut rendered_sprites = 0;
     let mut culled_sprites = 0;
     for command in scene.commands.ordered() {
+        if space.is_some_and(|space| space != command.options.space) {
+            continue;
+        }
         if command.options.space == RenderSpace::World
             && let Some(camera) = &scene.camera
             && !commands::visible_with_model(
@@ -467,7 +499,9 @@ pub(crate) struct Graphics {
     rectangle_bind_group: wgpu::BindGroup,
     rectangle_uniform: wgpu::Buffer,
     sprites: SpriteRenderer,
+    screen_sprites: SpriteRenderer,
     pixel: Option<PixelRenderer>,
+    lighting: Option<LightRenderer>,
 }
 
 impl Graphics {
@@ -576,6 +610,7 @@ impl Graphics {
         let triangle_bind_group = make_bind_group(&triangle_uniform);
         let rectangle_bind_group = make_bind_group(&rectangle_uniform);
         let sprites = SpriteRenderer::new(&device, config.format);
+        let screen_sprites = SpriteRenderer::new(&device, config.format);
         let mut graphics = Self {
             surface,
             device,
@@ -591,7 +626,9 @@ impl Graphics {
             rectangle_bind_group,
             rectangle_uniform,
             sprites,
+            screen_sprites,
             pixel: None,
+            lighting: None,
         };
         graphics.resize(size);
         Ok(graphics)
@@ -630,25 +667,67 @@ impl Graphics {
             }
         };
         let suboptimal = frame.suboptimal;
-        if let Some(camera) = &scene.camera
+        let effects_active = scene.lighting.is_some() || scene.post_process.is_some();
+        let resolution = scene
+            .camera
+            .as_ref()
+            .map(Camera2d::render_resolution)
+            .or_else(|| effects_active.then_some([self.size.width, self.size.height]));
+        if let Some(resolution) = resolution
             && self
                 .pixel
                 .as_ref()
-                .is_none_or(|pixel| pixel.resolution != camera.render_resolution())
+                .is_none_or(|pixel| pixel.resolution != resolution)
         {
             self.pixel = Some(PixelRenderer::new(
                 &self.device,
                 self.config.format,
-                camera.render_resolution(),
+                resolution,
             )?);
+        }
+        if let Some(resolution) = resolution
+            && effects_active
+            && self
+                .lighting
+                .as_ref()
+                .is_none_or(|lighting| lighting.resolution != resolution)
+        {
+            self.lighting = Some(LightRenderer::new(
+                &self.device,
+                self.config.format,
+                resolution,
+            ));
         }
         let view_projection = scene
             .camera
             .as_ref()
             .map_or(Mat4::IDENTITY, Camera2d::view_projection);
-        let (draws, rendered_sprites, culled_sprites) = plan_draws(scene);
+        let (draws, rendered_sprites, culled_sprites) = if effects_active {
+            plan_draws_in_space(scene, Some(RenderSpace::World))
+        } else {
+            plan_draws(scene)
+        };
         self.sprites
             .prepare_draws(&self.device, &self.queue, &draws)?;
+        let (screen_rendered, screen_culled) = if effects_active {
+            let (screen, rendered, culled) = plan_draws_in_space(scene, Some(RenderSpace::Screen));
+            self.screen_sprites
+                .prepare_draws(&self.device, &self.queue, &screen)?;
+            (rendered, culled)
+        } else {
+            (0, 0)
+        };
+        if effects_active {
+            self.lighting
+                .as_ref()
+                .expect("effects target was created")
+                .prepare(
+                    &self.queue,
+                    scene.lighting.as_ref(),
+                    view_projection,
+                    scene.post_process,
+                )?;
+        }
         if scene.triangle {
             self.queue.write_buffer(
                 &self.triangle_uniform,
@@ -671,9 +750,16 @@ impl Graphics {
             );
         }
         let view = frame.texture.create_view(&Default::default());
-        let world_view = match (&scene.camera, &self.pixel) {
-            (Some(_), Some(pixel)) => &pixel.view,
-            _ => &view,
+        let world_view = if effects_active {
+            &self
+                .lighting
+                .as_ref()
+                .expect("lighting target was created")
+                .world
+        } else if scene.camera.is_some() {
+            &self.pixel.as_ref().expect("camera target was created").view
+        } else {
+            &view
         };
         let mut encoder = self
             .device
@@ -716,10 +802,38 @@ impl Graphics {
             }
             self.sprites.draw(&mut pass);
         }
-        if let (Some(camera), Some(pixel)) = (&scene.camera, &self.pixel)
-            && let Some(viewport) = camera.viewport([self.size.width, self.size.height])
-        {
-            pixel.present(&mut encoder, &view, viewport);
+        if let (true, Some(lighting), Some(pixel)) = (effects_active, &self.lighting, &self.pixel) {
+            lighting.composite(&mut encoder, &pixel.view);
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("unlit screen-space pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &pixel.view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            self.screen_sprites.draw(&mut pass);
+        }
+        if let (Some(resolution), Some(pixel)) = (resolution, &self.pixel) {
+            let viewport = if let Some(camera) = &scene.camera {
+                camera.viewport([self.size.width, self.size.height])
+            } else {
+                Some(crate::Viewport {
+                    x: 0,
+                    y: 0,
+                    width: resolution[0],
+                    height: resolution[1],
+                })
+            };
+            if let Some(viewport) = viewport {
+                pixel.present(&mut encoder, &view, viewport);
+            }
         }
         self.queue.submit(Some(encoder.finish()));
         frame.present();
@@ -730,9 +844,14 @@ impl Graphics {
             draw_calls: usize::from(scene.triangle)
                 + usize::from(scene.rectangle.is_some())
                 + self.sprites.draw_calls()
-                + usize::from(scene.camera.is_some()),
-            rendered_sprites,
-            culled_sprites,
+                + if effects_active {
+                    self.screen_sprites.draw_calls() + 2
+                } else {
+                    0
+                }
+                + usize::from(resolution.is_some()),
+            rendered_sprites: rendered_sprites + screen_rendered,
+            culled_sprites: culled_sprites + screen_culled,
             cpu_time: started.elapsed(),
         }))
     }
@@ -864,6 +983,43 @@ mod tests {
             size: [10.0, 10.0],
             rotation: 0.0,
         }
+    }
+
+    #[test]
+    fn effects_separate_world_and_screen_draws_without_changing_default_order() {
+        let mut scene = RenderScene::default();
+        for (x, layer, space) in [
+            (1.0, 1, RenderSpace::World),
+            (2.0, -1, RenderSpace::Screen),
+            (3.0, 0, RenderSpace::World),
+        ] {
+            scene
+                .draw_filled_rectangle(
+                    test_rectangle(x, 0.0),
+                    [1.0; 4],
+                    DrawOptions {
+                        layer,
+                        space,
+                        ..DrawOptions::default()
+                    },
+                )
+                .unwrap();
+        }
+        let positions = |draws: Vec<PlannedDraw<'_>>| {
+            draws
+                .iter()
+                .map(|(sprite, _, _)| sprite.position[0])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(positions(plan_draws(&scene).0), [3.0, 1.0, 2.0]);
+        assert_eq!(
+            positions(plan_draws_in_space(&scene, Some(RenderSpace::World)).0),
+            [3.0, 1.0]
+        );
+        assert_eq!(
+            positions(plan_draws_in_space(&scene, Some(RenderSpace::Screen)).0),
+            [2.0]
+        );
     }
 
     #[test]

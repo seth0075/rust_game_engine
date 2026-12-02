@@ -184,6 +184,41 @@ pub enum TextureFilter {
     Linear,
 }
 
+/// Optional animated horizontal UV waves for a water sprite.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WaterEffect {
+    /// Horizontal displacement as a fraction of the sprite region (0 to 0.5).
+    pub amplitude: f32,
+    /// Wave cycles across the height of the sprite.
+    pub frequency: f32,
+    /// Current phase in cycles.
+    pub phase: f32,
+}
+
+impl WaterEffect {
+    /// Advances the phase by a finite number of cycles per second.
+    pub fn advance(
+        &mut self,
+        delta: std::time::Duration,
+        cycles_per_second: f32,
+    ) -> Result<(), SpriteError> {
+        if !cycles_per_second.is_finite() || !self.valid() {
+            return Err(SpriteError::InvalidSprite);
+        }
+        self.phase = (f64::from(self.phase) + delta.as_secs_f64() * f64::from(cycles_per_second))
+            .rem_euclid(1.0) as f32;
+        Ok(())
+    }
+
+    fn valid(self) -> bool {
+        self.amplitude.is_finite()
+            && (0.0..=0.5).contains(&self.amplitude)
+            && self.frequency.is_finite()
+            && (0.0..=1024.0).contains(&self.frequency)
+            && self.phase.is_finite()
+    }
+}
+
 /// A textured quad in scene coordinates.
 ///
 /// These are normalized device coordinates without a camera, or world units
@@ -216,6 +251,8 @@ pub struct Sprite {
     pub opacity: f32,
     /// Texture filtering; nearest is the default.
     pub filter: TextureFilter,
+    /// Optional animated water distortion, disabled by default.
+    pub water: Option<WaterEffect>,
 }
 
 impl crate::Component for Sprite {}
@@ -243,6 +280,7 @@ impl Sprite {
             tint: [1.0; 3],
             opacity: 1.0,
             filter: TextureFilter::Nearest,
+            water: None,
         }
     }
 
@@ -262,6 +300,7 @@ impl Sprite {
                 .all(|value| value.is_finite() && *value > 0.0)
             || !self.tint.iter().all(valid_unit)
             || !valid_unit(&self.opacity)
+            || self.water.is_some_and(|water| !water.valid())
             || !(self.size[0] * self.scale[0]).is_finite()
             || !(self.size[1] * self.scale[1]).is_finite()
             || !self

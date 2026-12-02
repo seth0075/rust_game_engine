@@ -60,7 +60,7 @@ fn store_in<A: Asset>(stores: &mut HashMap<TypeId, Box<dyn ErasedStore>>) -> &mu
 
 impl AssetManager {
     /// Creates a manager that reads files below `root`. Texture, atlas,
-    /// animation, map, font, and sound loaders are registered, and missing
+    /// animation, map, font, sound, and emitter loaders are registered, and missing
     /// textures fall back to a magenta checkerboard.
     pub fn new(root: impl Into<PathBuf>) -> Self {
         let (runtime, receiver) = Runtime::new(clean(&root.into()));
@@ -77,6 +77,7 @@ impl AssetManager {
         manager.register_loader(MapLoader);
         manager.register_loader(FontLoader);
         manager.register_loader(crate::SoundLoader);
+        manager.register_loader(crate::EmitterLoader);
         manager.set_fallback(Texture::placeholder());
         manager
     }

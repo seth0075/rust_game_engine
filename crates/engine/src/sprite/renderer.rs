@@ -75,7 +75,17 @@ impl SpriteUniform {
                 sprite.tint[2],
                 sprite.opacity,
             ],
-            diagonal: [f32::from(sprite.flip_diagonal), 0.0, 0.0, 0.0],
+            diagonal: sprite.water.map_or(
+                [f32::from(sprite.flip_diagonal), 0.0, 0.0, 0.0],
+                |water| {
+                    [
+                        f32::from(sprite.flip_diagonal),
+                        water.amplitude * (uv_rect[2] - uv_rect[0]),
+                        water.frequency,
+                        water.phase.rem_euclid(1.0),
+                    ]
+                },
+            ),
         }
     }
 }

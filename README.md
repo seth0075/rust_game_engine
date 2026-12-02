@@ -1698,3 +1698,93 @@ errors retain underlying sources where available and relevant paths. Propagate
 errors to the application boundary rather than silently falling back or logging
 them multiple times. The sandbox reports errors to standard error and exits
 unsuccessfully.
+
+## Lighting and visual effects
+
+Lighting and post-processing are opt-in per `RenderScene`. With either enabled,
+the engine renders the world into an intermediate target, builds a lightmap,
+and composites it before drawing screen-space commands. Screen-space UI is
+therefore unaffected by lighting and color grading and is drawn above the
+world, regardless of cross-space layer numbers. Without either effect, the
+existing combined draw ordering remains unchanged.
+
+```rust
+use std::time::Duration;
+use rust_game_engine::{
+    LightFlicker, LightSource, Lighting, PointLight, PostProcess, RenderScene, Vec2,
+};
+
+fn light_scene(scene: &mut RenderScene, elapsed: Duration) -> Result<(), Box<dyn std::error::Error>> {
+    let mut lighting = Lighting::new([0.3, 0.3, 0.4])?;
+    lighting.add_light(LightSource {
+        position: Vec2::new(32.0, 24.0),
+        light: PointLight {
+            radius: 48.0,
+            intensity: 1.0,
+            color: [1.0, 0.8, 0.5],
+            shadows: false,
+            flicker: Some(LightFlicker { amount: 0.2, frequency: 3.0, phase: 0.0 }),
+        },
+        time: elapsed,
+    })?;
+    scene.set_lighting(lighting);
+    scene.set_post_process(PostProcess::new([1.0; 3], 0.0, 0.15)?);
+    Ok(())
+}
+```
+
+Attach `PointLight` components to transformed entities and call
+`Lighting::add_world_lights` to collect them. `LightOccluder` supplies optional
+axis-aligned world-space shadow blockers; each light chooses whether to cast
+shadows. A frame accepts at most 16 lights and 32 occluders, returning an error
+when those limits are exceeded. Lighting uses radial attenuation and clamps
+the combined lightmap to the supported color range.
+
+`DayNightLighting` interpolates `AmbientKey` colors over a 1,440-minute day,
+including across midnight. The application must sample it using its game clock
+and submit the resulting ambient color each frame. The built-in
+`PostProcess` shader supports tint, grayscale, and vignette, not arbitrary
+custom shaders. With post-processing but no lighting, the world is fully lit.
+
+`EmitterDefinition::load` or the asset manager loads validated TOML emitter
+definitions; `EmitterDefinition::rain()` and `snow()` provide presets. Create
+a `ParticleEmitter` with a position and seed, call `set_wind` for additional
+acceleration, then update and draw it from the application:
+
+```rust
+use std::time::Duration;
+use rust_game_engine::{DrawOptions, EmitterDefinition, ParticleEmitter, RenderScene, Vec2};
+
+fn make_rain() -> Result<ParticleEmitter, Box<dyn std::error::Error>> {
+    Ok(ParticleEmitter::new(EmitterDefinition::rain(), Vec2::new(0.0, 100.0), 42)?)
+}
+
+fn update_rain(
+    rain: &mut ParticleEmitter,
+    scene: &mut RenderScene,
+    delta: Duration,
+) -> Result<(), Box<dyn std::error::Error>> {
+    rain.set_wind(Vec2::new(15.0, 0.0))?;
+    rain.update(delta)?;
+    rain.draw(scene, DrawOptions::default())?;
+    Ok(())
+}
+```
+
+Particles use a bounded reusable pool, seeded random positions and velocities,
+and interpolated size and color. The update advances existing particles before
+spawning new ones; spawns beyond pool capacity are dropped. Particles render
+as colored squares. Weather does not automatically create emitters: the
+application selects, positions, updates, and draws them.
+
+`WaterEffect` is an optional sprite UV wave; advance its phase explicitly and
+assign it to a sprite. `EnvironmentalMotion` provides a time-based offset for
+foliage or other sprites. `Tween` and `Easing` drive scalar transitions;
+`CameraShake`, `SpriteFlash`, `FloatingText`, and `ScreenOverlay` provide
+reusable timed effects. Overlays can represent fog, flashes, or screen fades.
+The application updates these effects, applies or draws them, and removes
+finished effects as appropriate. Apply camera shake to the base camera each
+frame rather than accumulating offsets.
+
+These features are not automatically connected to game time, weather, gameplay
+events, or the sandbox; applications decide when and where to use them.

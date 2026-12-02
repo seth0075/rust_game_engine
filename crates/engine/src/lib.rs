@@ -21,9 +21,11 @@ mod audio;
 mod camera;
 mod collision;
 mod ecs;
+mod effects;
 mod graphics;
 mod grid;
 mod input;
+mod lighting;
 mod map;
 mod menu;
 mod movement;
@@ -66,6 +68,10 @@ pub use ecs::{
     EcsError, Entities, Entity, EntityCommands, ErasedStorage, EventCursor, Events, Query,
     ReadOnlyQuery, ResourceError, Resources, SparseSet, With, Without, World,
 };
+pub use effects::{
+    CameraShake, Easing, EffectsError, EmitterDefinition, EmitterLoader, EnvironmentalMotion,
+    FloatingText, Particle, ParticleEmitter, PostProcess, ScreenOverlay, SpriteFlash, Tween,
+};
 pub use glam::{Mat4, Vec2};
 pub use graphics::{
     DrawOptions, GraphicsError, Rectangle, RenderScene, RenderSpace, RenderStats, SpriteDrawCommand,
@@ -74,6 +80,10 @@ pub use grid::{Grid, GridCoord, GridError};
 pub use input::{
     ActionState, AxisBinding, GamepadAxis, GamepadButton, GamepadError, Input, InputButton,
     InputConfig, InputContext, InputError, KeyCode, MouseButton,
+};
+pub use lighting::{
+    AmbientKey, DayNightLighting, LightFlicker, LightOccluder, LightSource, Lighting,
+    LightingError, MAX_LIGHT_OCCLUDERS, MAX_POINT_LIGHTS, PointLight,
 };
 pub use map::{
     LoadedMap, MapLayer, MapLayerKind, MapLoadError, MapObject, MapObjectShape, MapProperties,
@@ -95,7 +105,7 @@ pub use scene::{
     SceneDescriptor, SceneError, SceneId, SceneManager, Transition, WorldEntity, WorldId, Worlds,
     scene_system,
 };
-pub use sprite::{Atlas, Sprite, SpriteError, Texture, TextureFilter, TextureRegion};
+pub use sprite::{Atlas, Sprite, SpriteError, Texture, TextureFilter, TextureRegion, WaterEffect};
 pub use system::{
     EntityAnimationEvent, Schedule, ScheduleError, Stage, System, SystemConfig, SystemError,
     SystemResult, animation_system, asset_system, collision_system, movement_animation_system,

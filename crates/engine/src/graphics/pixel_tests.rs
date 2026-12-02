@@ -7,6 +7,327 @@ use crate::{
 
 #[test]
 #[ignore = "requires a working GPU adapter"]
+fn gpu_lightmap_composites_ambient_point_light_and_shadows() {
+    use super::lighting::LightRenderer;
+    use crate::{LightOccluder, LightSource, Lighting, PointLight};
+    use std::time::Duration;
+
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))
+            .expect("a GPU adapter is required for this test");
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&Default::default(), None)).unwrap();
+    let renderer = LightRenderer::new(&device, wgpu::TextureFormat::Rgba8UnormSrgb, [8, 8]);
+    let mut lighting = Lighting::new([0.1; 3]).unwrap();
+    lighting
+        .add_light(LightSource {
+            position: Vec2::new(-0.75, 0.0),
+            light: PointLight {
+                radius: 2.0,
+                intensity: 1.0,
+                color: [1.0; 3],
+                shadows: true,
+                flicker: None,
+            },
+            time: Duration::ZERO,
+        })
+        .unwrap();
+    lighting
+        .add_occluder(LightOccluder {
+            min: Vec2::new(0.0, -1.0),
+            max: Vec2::new(0.25, 1.0),
+        })
+        .unwrap();
+    renderer
+        .prepare(&queue, Some(&lighting), crate::Mat4::IDENTITY, None)
+        .unwrap();
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("lightmap test output"),
+        size: wgpu::Extent3d {
+            width: 8,
+            height: 8,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let output = texture.create_view(&Default::default());
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("lightmap test readback"),
+        size: 256 * 8,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("white world"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &renderer.world,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+    }
+    renderer.composite(&mut encoder, &output);
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(256),
+                rows_per_image: Some(8),
+            },
+        },
+        wgpu::Extent3d {
+            width: 8,
+            height: 8,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit(Some(encoder.finish()));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| {
+            sender.send(result).unwrap()
+        });
+    device.poll(wgpu::Maintain::Wait);
+    receiver.recv().unwrap().unwrap();
+    let data = buffer.slice(..).get_mapped_range();
+    let lit = data[4 * 256 + 2 * 4];
+    let shadow = data[4 * 256 + 6 * 4];
+    assert!(lit > shadow + 40, "lit={lit}, shadow={shadow}");
+    assert!(shadow > 0, "ambient light should remain visible");
+    drop(data);
+    buffer.unmap();
+
+    renderer
+        .prepare(
+            &queue,
+            None,
+            crate::Mat4::IDENTITY,
+            Some(crate::PostProcess::new([1.0; 3], 1.0, 0.0).unwrap()),
+        )
+        .unwrap();
+    let mut scene = RenderScene::default();
+    scene
+        .draw_filled_rectangle(
+            Rectangle {
+                position: [-0.5, 0.0],
+                size: [0.5, 0.5],
+                rotation: 0.0,
+            },
+            [1.0, 0.0, 0.0, 1.0],
+            DrawOptions {
+                space: RenderSpace::Screen,
+                ..DrawOptions::default()
+            },
+        )
+        .unwrap();
+    let mut screen_renderer = SpriteRenderer::new(&device, wgpu::TextureFormat::Rgba8UnormSrgb);
+    let (screen, _, _) = super::plan_draws_in_space(&scene, Some(RenderSpace::Screen));
+    screen_renderer
+        .prepare_draws(&device, &queue, &screen)
+        .unwrap();
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("red world"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &renderer.world,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::RED),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+    }
+    renderer.composite(&mut encoder, &output);
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("unprocessed screen-space UI"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &output,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        screen_renderer.draw(&mut pass);
+    }
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(256),
+                rows_per_image: Some(8),
+            },
+        },
+        wgpu::Extent3d {
+            width: 8,
+            height: 8,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit(Some(encoder.finish()));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| {
+            sender.send(result).unwrap()
+        });
+    device.poll(wgpu::Maintain::Wait);
+    receiver.recv().unwrap().unwrap();
+    let data = buffer.slice(..).get_mapped_range();
+    let pixel = &data[4 * 256 + 4 * 4..4 * 256 + 4 * 4 + 4];
+    assert!(
+        pixel[0] > 0 && pixel[0] == pixel[1] && pixel[1] == pixel[2],
+        "pixel={pixel:?}"
+    );
+    let ui = &data[4 * 256 + 2 * 4..4 * 256 + 2 * 4 + 4];
+    assert!(ui[0] > 240 && ui[1] < 5 && ui[2] < 5, "ui={ui:?}");
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn gpu_water_shader_offsets_texture_sampling() {
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))
+            .expect("a GPU adapter is required for this test");
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&Default::default(), None)).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("water.png");
+    let mut image = image::RgbaImage::new(4, 1);
+    for (x, color) in [
+        [255, 0, 0, 255],
+        [0, 255, 0, 255],
+        [0, 0, 255, 255],
+        [255; 4],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        image.put_pixel(x as u32, 0, image::Rgba(color));
+    }
+    image.save(&path).unwrap();
+    let mut sprite = Sprite::new(Texture::load_png(path).unwrap());
+    sprite.size = [4.0, 4.0];
+    let camera = Camera2d::new([4, 4]).unwrap();
+    let mut renderer = SpriteRenderer::new(&device, wgpu::TextureFormat::Rgba8UnormSrgb);
+    let render = |renderer: &mut SpriteRenderer, sprite: &Sprite| {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("water test output"),
+            size: wgpu::Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("water readback"),
+            size: 256 * 4,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        renderer
+            .prepare(
+                &device,
+                &queue,
+                std::slice::from_ref(sprite),
+                camera.view_projection(),
+            )
+            .unwrap();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("water sprite"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            renderer.draw(&mut pass);
+        }
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: Some(4),
+                },
+            },
+            wgpu::Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(Some(encoder.finish()));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                sender.send(result).unwrap()
+            });
+        device.poll(wgpu::Maintain::Wait);
+        receiver.recv().unwrap().unwrap();
+        let data = buffer.slice(..).get_mapped_range().to_vec();
+        buffer.unmap();
+        data
+    };
+    let before = render(&mut renderer, &sprite);
+    sprite.water = Some(crate::WaterEffect {
+        amplitude: 0.25,
+        frequency: 0.0,
+        phase: 0.25,
+    });
+    let after = render(&mut renderer, &sprite);
+    assert_eq!(&before[0..4], &[255, 0, 0, 255]);
+    assert_eq!(&after[0..4], &[0, 255, 0, 255]);
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
 fn gpu_virtual_rendering_scales_pixels_letterboxes_and_snaps_camera() {
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))

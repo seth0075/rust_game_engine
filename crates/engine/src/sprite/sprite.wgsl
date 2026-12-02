@@ -8,6 +8,7 @@ struct VertexOutput {
     @location(0) uv: vec2<f32>,
     @location(1) uv_limits: vec4<f32>,
     @location(2) tint: vec4<f32>,
+    @location(3) water: vec4<f32>,
 }
 
 @vertex
@@ -27,12 +28,14 @@ fn vs_main(
     output.uv = mix(uv_rect.xy, uv_rect.zw, local_uv);
     output.uv_limits = uv_limits;
     output.tint = tint;
+    output.water = vec4<f32>(diagonal.yzw, local_uv.y);
     return output;
 }
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     // Keep bilinear samples within the selected atlas region, not its neighbors.
-    let uv = clamp(input.uv, input.uv_limits.xy, input.uv_limits.zw);
+    let wave = sin((input.water.w * input.water.y + input.water.z) * 6.28318530718) * input.water.x;
+    let uv = clamp(input.uv + vec2<f32>(wave, 0.0), input.uv_limits.xy, input.uv_limits.zw);
     return textureSample(sprite_texture, sprite_sampler, uv) * input.tint;
 }
