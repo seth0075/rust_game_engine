@@ -167,15 +167,37 @@ impl ItemRegistry {
                 max: definition.max_stack,
             });
         }
-        let unique_id = definition
-            .unique
-            // Ids start at 1 so 0 never appears in saved data.
-            .then(|| UniqueId(self.next_unique.fetch_add(1, Ordering::Relaxed) + 1));
+        let unique_id = if definition.unique {
+            // Atomically reserve the next ID without wrapping back to an existing one.
+            let mut previous = self.next_unique.load(Ordering::Relaxed);
+            loop {
+                let next = previous
+                    .checked_add(1)
+                    .ok_or(ItemError::UniqueIdExhausted)?;
+                match self.next_unique.compare_exchange_weak(
+                    previous,
+                    next,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => break,
+                    Err(actual) => previous = actual,
+                }
+            }
+            Some(UniqueId(previous + 1))
+        } else {
+            None
+        };
         Ok(ItemStack {
             item: definition.id.clone(),
             quantity,
             metadata: BTreeMap::new(),
             unique_id,
         })
+    }
+
+    /// Reserves identifiers through `highest` after restoring saved unique items.
+    pub fn reserve_unique_ids_through(&self, highest: u64) {
+        self.next_unique.fetch_max(highest, Ordering::Relaxed);
     }
 }

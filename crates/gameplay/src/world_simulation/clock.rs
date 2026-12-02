@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use rust_game_engine::{ResourceError, World};
+use serde::{Deserialize, Serialize};
 
 use super::SimulationError;
 
@@ -169,6 +170,15 @@ pub struct GameClock {
     total_minutes: u64,
 }
 
+/// Persistent elapsed clock state; calendar and speed come from the game configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameClockSnapshot {
+    /// Game-world minutes elapsed since the configured start time.
+    pub total_minutes: u64,
+    /// Real time accumulated toward the next game minute.
+    pub fractional_real_time: Duration,
+}
+
 impl GameClock {
     /// Creates a clock, rejecting invalid time scales and clock values.
     pub fn new(config: GameClockConfig) -> Result<Self, SimulationError> {
@@ -216,6 +226,39 @@ impl GameClock {
     /// Total elapsed in-game minutes since the clock was created.
     pub fn total_minutes(&self) -> u64 {
         self.total_minutes
+    }
+
+    /// Captures the clock without serializing runtime event queues.
+    pub fn snapshot(&self) -> GameClockSnapshot {
+        GameClockSnapshot {
+            total_minutes: self.total_minutes,
+            fractional_real_time: self.fractional_real_time,
+        }
+    }
+
+    /// Restores elapsed time against this clock's existing calendar and speed.
+    pub fn restore(&mut self, snapshot: &GameClockSnapshot) -> Result<(), SimulationError> {
+        if snapshot.fractional_real_time >= self.config.real_per_game_minute {
+            return Err(SimulationError::InvalidClockConfig);
+        }
+        let start = u128::from(self.config.start_hour) * 60 + u128::from(self.config.start_minute);
+        let absolute = start + u128::from(snapshot.total_minutes);
+        let day = u64::try_from(absolute / 1440 + 1).map_err(|_| SimulationError::TimeOverflow)?;
+        let offset = self
+            .config
+            .calendar
+            .first_day
+            .checked_sub(1)
+            .and_then(|first| first.checked_add(day - 1))
+            .ok_or(SimulationError::TimeOverflow)?;
+        if offset / self.config.calendar.days_per_year() == u64::MAX {
+            return Err(SimulationError::TimeOverflow);
+        }
+        self.day = day;
+        self.minute_of_day = (absolute % 1440) as u16;
+        self.total_minutes = snapshot.total_minutes;
+        self.fractional_real_time = snapshot.fractional_real_time;
+        Ok(())
     }
 
     /// Advances the clock using engine simulation time. Returns elapsed

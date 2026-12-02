@@ -17,6 +17,7 @@ mod items;
 mod navigation;
 mod npc;
 mod progression;
+mod save;
 mod world_objects;
 mod world_simulation;
 pub use audio::{GameplayAudioError, GameplayAudioPlugin, sync_world_soundtrack};
@@ -72,6 +73,11 @@ pub use progression::{
     SkillBook, Stat, StatChange, StatModifier, Statistics, UnlockDefinition, build_collection_view,
     build_quest_view, execute_action,
 };
+pub use save::{
+    Autosave, EntitySnapshot, MapSnapshot, MissingContent, PersistentId, SaveData, SaveError,
+    SaveMenu, SaveMenuAction, SaveMetadata, SaveProgress, SaveSlot, SaveStore, TileChange,
+    build_save_menu, capture_entities, persistent_entities,
+};
 pub use world_objects::{
     Collector, DamageOutcome, Footprint, ItemPickedUp, ObjectCollision, ObjectDamaged,
     ObjectDefinition, ObjectDestroyed, ObjectDrop, ObjectGrid, ObjectHealth, ObjectId, ObjectMoved,
@@ -83,12 +89,12 @@ pub use world_objects::{
 };
 pub use world_simulation::{
     AreaConditions, Calendar, CalendarPeriod, ClockAdvance, DailyReset, DailyResetApplied,
-    GameClock, GameClockConfig, GameDate, GameTimeDelta, GameTimeEvent, Lifecycle,
-    LifecycleDefinition, LifecycleRegistry, LifecycleStageChanged, LifecycleStageDefinition,
-    MapConditions, PeriodicResourceGenerator, ScheduledWorldEvent, SimulationError, Weather,
-    WeatherChanged, WeatherOption, WeatherTable, WorldConditions, WorldRng, WorldSchedule,
-    WorldSimulationPlugin, advance_lifecycles, advance_weather, advance_world_schedule,
-    current_game_minute, growth_multiplier, has_condition, schedule_event,
+    GameClock, GameClockConfig, GameClockSnapshot, GameDate, GameTimeDelta, GameTimeEvent,
+    Lifecycle, LifecycleDefinition, LifecycleRegistry, LifecycleStageChanged,
+    LifecycleStageDefinition, MapConditions, PeriodicResourceGenerator, ScheduledWorldEvent,
+    SimulationError, Weather, WeatherChanged, WeatherOption, WeatherTable, WorldConditions,
+    WorldRng, WorldSchedule, WorldSimulationPlugin, advance_lifecycles, advance_weather,
+    advance_world_schedule, current_game_minute, growth_multiplier, has_condition, schedule_event,
     schedule_object_transition, seed_world_rng, skip_game_time, tick_game_clock,
     unloaded_area_elapsed, weather_for,
 };

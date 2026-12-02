@@ -14,8 +14,8 @@ use rust_game_engine::{
 };
 
 pub use clock::{
-    Calendar, CalendarPeriod, ClockAdvance, GameClock, GameClockConfig, GameDate, GameTimeDelta,
-    GameTimeEvent, current_game_minute, skip_game_time, tick_game_clock,
+    Calendar, CalendarPeriod, ClockAdvance, GameClock, GameClockConfig, GameClockSnapshot,
+    GameDate, GameTimeDelta, GameTimeEvent, current_game_minute, skip_game_time, tick_game_clock,
 };
 pub use environment::{
     AreaConditions, MapConditions, Weather, WeatherChanged, WeatherOption, WeatherTable,

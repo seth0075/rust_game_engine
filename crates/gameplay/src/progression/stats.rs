@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -5,7 +6,7 @@ use super::{ProgressError, valid_id};
 
 /// Additive and multiplicative changes to a statistic. Additions are applied
 /// first, then multipliers; `None` means the modifier does not expire.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StatModifier {
     /// Unique source identifier within this statistic.
     pub id: String,
@@ -18,7 +19,7 @@ pub struct StatModifier {
 }
 
 /// Base, current, and clamped effective value of one statistic.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Stat {
     base: f64,
     current: f64,
@@ -96,13 +97,43 @@ pub struct StatChange {
 }
 
 /// A character's registered statistics and pending change events.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Statistics {
     stats: BTreeMap<String, Stat>,
+    #[serde(skip)]
     changes: Vec<StatChange>,
 }
 
+impl PartialEq for Statistics {
+    fn eq(&self, other: &Self) -> bool {
+        self.stats == other.stats
+    }
+}
+
 impl Statistics {
+    pub(crate) fn valid_snapshot(&self) -> bool {
+        self.stats.iter().all(|(id, stat)| {
+            !id.trim().is_empty()
+                && stat.base.is_finite()
+                && stat.current.is_finite()
+                && stat.min.is_finite()
+                && stat.max.is_finite()
+                && stat.min <= stat.max
+                && (stat.min..=stat.max).contains(&stat.base)
+                && (stat.min..=stat.max).contains(&stat.current)
+                && stat.modifiers.iter().all(|(key, modifier)| {
+                    !key.trim().is_empty()
+                        && *key == modifier.id
+                        && modifier.additive.is_finite()
+                        && modifier.multiplier.is_finite()
+                        && modifier.multiplier >= 0.0
+                        && modifier
+                            .remaining
+                            .is_none_or(|duration| !duration.is_zero())
+                })
+                && stat.calculate().is_ok()
+        })
+    }
     /// Adds a new statistic.
     pub fn define(&mut self, id: &str, stat: Stat) -> Result<(), ProgressError> {
         valid_id(id)?;

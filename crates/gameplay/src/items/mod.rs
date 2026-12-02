@@ -85,6 +85,9 @@ pub enum ItemError {
     /// Unique items cannot be split.
     #[error("unique item {0} cannot be split")]
     CannotSplit(ItemId),
+    /// No more unique item instance identifiers are available.
+    #[error("unique item identifiers are exhausted")]
+    UniqueIdExhausted,
     /// An item file could not be read.
     #[error("failed to read item file {path}: {source}")]
     Read {

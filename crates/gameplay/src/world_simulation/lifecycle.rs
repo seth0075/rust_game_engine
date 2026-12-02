@@ -118,7 +118,7 @@ impl LifecycleRegistry {
 }
 
 /// Per-entity lifecycle progress in game-world minutes.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Lifecycle {
     /// Lifecycle definition id.
     pub definition: String,

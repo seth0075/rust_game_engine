@@ -1788,3 +1788,76 @@ frame rather than accumulating offsets.
 
 These features are not automatically connected to game time, weather, gameplay
 events, or the sandbox; applications decide when and where to use them.
+
+## Saving foundations
+
+The gameplay crate provides a host-controlled, versioned save store. Assign a
+`PersistentId` component to each entity the game wants to save; runtime ECS
+entity numbers are not persistent. `capture_entities` captures world position,
+inventories, NPC and world-object state, lifecycle, processing stations, and
+statistics on those entities. It does not infer which entities should persist.
+The host captures the clock, flags, map changes, stable references, and any
+game-specific components or resources explicitly:
+
+```rust
+use gameplay::{capture_entities, GameClock, GameState, SaveData, SaveError, SaveMetadata};
+use rust_game_engine::World;
+
+fn snapshot(
+    world: &World,
+    clock: &GameClock,
+    flags: &GameState,
+    metadata: SaveMetadata,
+) -> Result<SaveData, SaveError> {
+    let mut save = SaveData::new(metadata);
+    save.entities = capture_entities(world)?;
+    save.clock = Some(clock.snapshot());
+    save.flags = flags.clone();
+    save.validate()?;
+    Ok(save)
+}
+```
+
+`SaveStore::new` takes a game-selected save directory. Create a `SaveSlot`
+using letters, numbers, underscores, or hyphens, then call `save` and `load`.
+Writes use a synced temporary file and same-directory rename; the previous
+valid primary is retained as a backup. A per-slot file lock coordinates
+cooperating processes. A checksum detects accidental damage, not malicious
+tampering. Unsupported versions, invalid data, I/O errors, and corrupt saves
+are reported. The store will not overwrite a corrupt primary: call
+`load_backup` to inspect the backup and `restore_backup` to explicitly
+recover it. Lock files remain in the save directory. Directory metadata is
+not explicitly synced, so crash durability depends on the platform and
+filesystem.
+
+The store keeps unresolved entity references and unknown component/resource
+payloads. Before restoration, use `missing_content` and `validate_items` to
+identify missing or incompatible definitions; missing tiles are reported when
+`MapSnapshot::apply_tiles` is attempted. The host must retain unresolved
+snapshots if it allows a partial load and later save, rather than replacing
+them with only the currently instantiated entities. Migrations can be
+registered for older formats, one version at a time; there is no implicit
+conversion from unrelated save files.
+
+To restore, the host loads the original map and game definitions, applies
+`MapSnapshot::apply_tiles`, creates entities with the existing `restore_npc`
+and `restore_objects` APIs or its own constructors, assigns `PersistentId`s,
+and resolves references with `persistent_entities`. Restore the clock with
+`GameClock::restore`, copy the chosen inventories and statistics, and call
+`reserve_unique_item_ids` before creating new unique items. Recreate transient
+rendering, audio, event, and UI state separately. The host should construct a
+new world before switching away from the current one, so a failed restoration
+does not partially change the active game.
+
+`Autosave` is a host-driven timer; acknowledge it only after a successful save.
+`build_save_menu` builds slot rows, metadata, new-game and confirmation
+actions, and a host-supplied progress label. The host owns the confirmation
+state, performs save/load/delete operations, and connects actions to its screen
+stack. Storage is synchronous; progress callbacks report stages but do not
+keep a blocked UI responsive. No sandbox save flow is wired up.
+
+Quest, skill, relationship, collection, and other game-specific state is not
+automatically captured or reconstructed; applications need their own
+serializable snapshots and restoration logic in `resources` or `components`.
+Map removal, entity creation, missing-content substitution, and reference
+resolution likewise require host-specific integration.

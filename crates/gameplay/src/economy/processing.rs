@@ -141,10 +141,11 @@ fn validate_processing_recipe(recipe: &ProcessingRecipe) -> Result<(), EconomyEr
 }
 
 /// A queued or active processing job.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessingJob {
     recipe: String,
     elapsed: Duration,
+    #[serde(skip)]
     blocked_reported: bool,
 }
 
@@ -161,7 +162,7 @@ impl ProcessingJob {
 }
 
 /// Input/output inventories and a bounded queue for a processing station.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProcessingStation {
     input: Inventory,
     output: Inventory,
@@ -173,6 +174,17 @@ pub struct ProcessingStation {
 impl Component for ProcessingStation {}
 
 impl ProcessingStation {
+    pub(crate) fn valid_snapshot(&self) -> bool {
+        self.queue
+            .len()
+            .checked_add(usize::from(self.active.is_some()))
+            .is_some_and(|count| count <= self.queue_capacity)
+            && self.queue.iter().all(|id| !id.trim().is_empty())
+            && self
+                .active
+                .as_ref()
+                .is_none_or(|job| !job.recipe.trim().is_empty())
+    }
     /// Creates a station with the requested input/output slots and queue size.
     pub fn new(input_slots: usize, output_slots: usize, queue_capacity: usize) -> Self {
         Self {
@@ -212,6 +224,11 @@ impl ProcessingStation {
     /// Number of jobs waiting behind the active one.
     pub fn queued(&self) -> usize {
         self.queue.len()
+    }
+
+    /// Definition IDs of jobs waiting behind the active job.
+    pub fn queued_recipes(&self) -> impl Iterator<Item = &str> {
+        self.queue.iter().map(String::as_str)
     }
 
     /// Maximum number of active and waiting jobs.
