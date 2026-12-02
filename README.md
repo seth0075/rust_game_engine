@@ -3,6 +3,8 @@
 A minimal starting point for a game engine. The Cargo workspace contains:
 
 - `crates/engine`: the `rust_game_engine` library and its configuration.
+- `crates/engine_core`: platform-independent typed events and timing.
+- `crates/engine_world`: grid mathematics shared by engine and game systems.
 - `crates/gameplay`: reusable gameplay systems (items, inventory, interaction, world objects, crafting, processing, commerce, world simulation) built on the engine.
 - `crates/sandbox`: an executable that depends on the engine library.
 - `assets`: a shared place for future game assets.
@@ -12,6 +14,19 @@ and `src/sprite` contains sprite types, the sprite renderer, and its shader.
 
 The sandbox draws a colored triangle, a rotating rectangle, and two sprites
 over a blue-gray background. Game features have not been added yet.
+
+### Crate boundaries
+
+The split is incremental: `rust_game_engine` re-exports the event, timing, and grid
+types from `engine_core` and `engine_world`, so existing imports continue to
+refer to the same types. The ECS, scheduling, rendering, assets, audio,
+UI, and most world systems still live in `crates/engine`; gameplay, saving,
+and modding remain in `crates/gameplay`. Further extraction requires untangling
+shared types and dependencies rather than creating empty placeholder crates.
+In particular, `World` currently has engine-specific inherent methods for
+objects, movement, UI, and other features; separating the ECS requires a plan
+for those methods. Asset loaders also reference render and world types, while
+saving and modding depend on gameplay definitions.
 
 ## Development setup
 

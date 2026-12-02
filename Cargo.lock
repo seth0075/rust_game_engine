@@ -858,6 +858,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine_core"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "engine_world"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "env_filter"
 version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2610,6 +2625,8 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "bytemuck",
+ "engine_core",
+ "engine_world",
  "flate2",
  "fontdue",
  "gilrs",

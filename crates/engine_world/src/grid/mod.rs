@@ -1,4 +1,4 @@
-use crate::Vec2;
+use glam::Vec2;
 
 /// Integer coordinates of a tile. X increases right and Y increases up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

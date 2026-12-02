@@ -131,7 +131,9 @@ impl Time {
         Ok(())
     }
 
-    pub(crate) fn stepped(&self) -> bool {
+    /// Engine frame driver access; not intended for application code.
+    #[doc(hidden)]
+    pub fn stepped(&self) -> bool {
         self.stepped
     }
 
@@ -182,7 +184,9 @@ impl Time {
         Ok(())
     }
 
-    pub(crate) fn advance_fixed(&mut self) -> Result<(), TimeError> {
+    /// Engine frame driver access; called after a fixed update succeeds.
+    #[doc(hidden)]
+    pub fn advance_fixed(&mut self) -> Result<(), TimeError> {
         self.fixed_elapsed = self
             .fixed_elapsed
             .checked_add(FIXED_DELTA)
@@ -190,7 +194,9 @@ impl Time {
         Ok(())
     }
 
-    pub(crate) fn record_dropped(&mut self, dropped: Duration) -> Result<(), TimeError> {
+    /// Engine frame driver access; records discarded fixed-step time.
+    #[doc(hidden)]
+    pub fn record_dropped(&mut self, dropped: Duration) -> Result<(), TimeError> {
         self.dropped_fixed = self
             .dropped_fixed
             .checked_add(dropped)

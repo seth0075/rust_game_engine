@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+engine_core = { path = "../engine_core" }
+engine_world = { path = "../engine_world" }
 bytemuck = { version = "1", features = ["derive"] }
 base64 = "0.22"
 flate2 = "1"

@@ -10,13 +10,12 @@ use std::cell::{Ref, RefCell, RefMut};
 use std::collections::HashMap;
 
 mod command;
-mod event;
 mod query;
 mod resource;
 mod storage;
 
 pub use command::{BoxedError, CommandBuffer, CommandError, EntityCommands};
-pub use event::{EventCursor, Events};
+pub use engine_core::{EventCursor, Events};
 pub use query::{Access, Binder, Driver, Query, ReadOnlyQuery, With, Without};
 pub use resource::{ResourceError, Resources};
 pub use storage::{ComponentRegistry, ErasedStorage, SparseSet};
