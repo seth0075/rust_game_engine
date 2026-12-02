@@ -3,7 +3,7 @@
 A minimal starting point for a game engine. The Cargo workspace contains:
 
 - `crates/engine`: the `rust_game_engine` library and its configuration.
-- `crates/gameplay`: reusable gameplay systems (items, inventory, interaction, world objects, crafting, processing, commerce) built on the engine.
+- `crates/gameplay`: reusable gameplay systems (items, inventory, interaction, world objects, crafting, processing, commerce, world simulation) built on the engine.
 - `crates/sandbox`: an executable that depends on the engine library.
 - `assets`: a shared place for future game assets.
 
@@ -1112,6 +1112,40 @@ Lives in `crates/gameplay` (`EconomyPlugin`, after `ItemsPlugin` and
   sandbox does not open them automatically; applications choose when to
   display menus and handle their returned actions. Restocking cadence and
   recipe unlock flags are game-defined; the sandbox window was not run.
+
+## Game time and world simulation
+
+Lives in `crates/gameplay` (`WorldSimulationPlugin`). It keeps game-world time
+separate from engine time, which remains available for rendering and
+real-time UI. The sandbox installs the plugin and includes a small growing
+crystal example.
+
+- **Clock and calendar**: `GameClockConfig` sets the real duration of one
+  in-game minute, starting time and a configurable calendar. A calendar has
+  named periods of configurable lengths (the default is four 28-day seasons).
+  `GameClock` tracks minutes, hours, days and dates; advancing or skipping
+  time emits minute, hour, day, daily-reset and period events. `skip_game_time`
+  advances exact game minutes and the corresponding world simulation delta.
+- **Scheduled simulation**: `schedule_event` supports one-time and repeating
+  events. `schedule_object_transition` delays an object's registered
+  interaction transition. `DailyReset` restores selected world-object state
+  at day boundaries. `PeriodicResourceGenerator` adds items to an inventory
+  at game-time intervals, retaining production that does not fit. Systems can
+  calculate elapsed time for unloaded areas with `unloaded_area_elapsed`.
+- **Environment**: `WorldConditions` stores global weather, temperature,
+  growth multiplier and flags; `MapConditions` supports area overrides and
+  local flags. `WeatherTable` configures weighted weather by calendar period.
+  `WorldRng` is a deterministic seeded generator; `has_condition`,
+  `weather_for` and `growth_multiplier` expose conditions to game rules.
+- **Lifecycles**: `LifecycleRegistry` defines named stages, time required to
+  advance, optional condition gates and sprites. Add a `Lifecycle` component
+  to any entity; time and environmental growth multipliers advance its stage.
+  Renewable definitions cycle back to their first stage. Stage changes emit
+  `LifecycleStageChanged`.
+- **Limits**: calendar, weather, lifecycle and scheduled-event definitions
+  are currently configured in code; unloaded areas use an elapsed-time helper
+  rather than automatic persistence or catch-up; daily resets and resource
+  generators are opt-in components; the sandbox window was not run.
 
 ## Game objects and transforms
 

@@ -180,6 +180,22 @@ impl Plugin for EconomyPlugin {
                 .into());
             }
         }
+        let mut processing_system =
+            SystemConfig::new("economy_processing", |world: &mut World| -> SystemResult {
+                let delta = world
+                    .resource::<crate::GameTimeDelta>()
+                    .map(|delta| delta.delta)
+                    .unwrap_or_else(|_| {
+                        world
+                            .resource::<Time>()
+                            .map_or(Duration::ZERO, |time| time.delta())
+                    });
+                Ok(advance_processing(world, delta)?)
+            })
+            .stage(Stage::Update);
+        if builder.has_plugin("world_simulation") {
+            processing_system = processing_system.after("game_clock");
+        }
         builder
             .insert_resource(self.recipes.clone())
             .insert_resource(self.processing.clone())
@@ -190,16 +206,7 @@ impl Plugin for EconomyPlugin {
             .register_event::<ProcessingBlocked>()
             .register_event::<TradeCompleted>()
             .register_event::<MerchantRestocked>()
-            .add_system(
-                Phase::Frame,
-                SystemConfig::new("economy_processing", |world: &mut World| -> SystemResult {
-                    let delta = world
-                        .resource::<Time>()
-                        .map_or(Duration::ZERO, |time| time.delta());
-                    Ok(advance_processing(world, delta)?)
-                })
-                .stage(Stage::Update),
-            )?;
+            .add_system(Phase::Frame, processing_system)?;
         Ok(())
     }
 }

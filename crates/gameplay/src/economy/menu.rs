@@ -204,6 +204,10 @@ pub fn build_processing_menu(
     let mut actions = BTreeMap::new();
     for recipe in recipes.iter() {
         let row = ui.add_panel(Some(root), UiLayout::horizontal(6.0))?;
+        let has_input = station
+            .input()
+            .contains(&recipe.input.item, recipe.input.quantity);
+        let can_queue = !is_full && has_input;
         ui.add_label(
             Some(row),
             &format!(
@@ -216,7 +220,15 @@ pub fn build_processing_menu(
             ),
         )?;
         let button = ui.add_button(Some(row), "Queue")?;
-        ui.set_enabled(button, !is_full);
+        let availability = if is_full {
+            "Queue full"
+        } else if !has_input {
+            "Missing input"
+        } else {
+            "Available"
+        };
+        ui.add_label(Some(row), availability)?;
+        ui.set_enabled(button, can_queue);
         actions.insert(button, MenuAction::QueueProcessing(recipe.id.clone()));
     }
     Ok(GameplayMenu {

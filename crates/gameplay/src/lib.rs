@@ -13,6 +13,7 @@ mod interaction;
 mod inventory;
 mod items;
 mod world_objects;
+mod world_simulation;
 pub use economy::{
     EconomyError, EconomyPlugin, GameplayMenu, Ingredient, MenuAction, Merchant, MerchantOffer,
     MerchantRestocked, PricingRules, ProcessingBlocked, ProcessingCompleted, ProcessingJob,
@@ -50,4 +51,15 @@ pub use world_objects::{
     WorldObject, WorldObjectError, WorldObjectsPlugin, check_placement, damage_object,
     footprint_cells, object_at, place_from_hotbar, place_object, preview_cells, relocate_object,
     remove_object, restore_objects, save_objects, selected_placeable, spawn_pickup, trigger_object,
+};
+pub use world_simulation::{
+    AreaConditions, Calendar, CalendarPeriod, ClockAdvance, DailyReset, DailyResetApplied,
+    GameClock, GameClockConfig, GameDate, GameTimeDelta, GameTimeEvent, Lifecycle,
+    LifecycleDefinition, LifecycleRegistry, LifecycleStageChanged, LifecycleStageDefinition,
+    MapConditions, PeriodicResourceGenerator, ScheduledWorldEvent, SimulationError, Weather,
+    WeatherChanged, WeatherOption, WeatherTable, WorldConditions, WorldRng, WorldSchedule,
+    WorldSimulationPlugin, advance_lifecycles, advance_weather, advance_world_schedule,
+    current_game_minute, growth_multiplier, has_condition, schedule_event,
+    schedule_object_transition, seed_world_rng, skip_game_time, tick_game_clock,
+    unloaded_area_elapsed, weather_for,
 };
