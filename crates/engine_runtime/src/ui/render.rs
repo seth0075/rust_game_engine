@@ -150,10 +150,12 @@ impl Ui {
                         (false, TextAlign::Center) => free / 2.0,
                         (false, _) => free,
                     };
+                    // Scaling and centering can undo the layout's glyph pixel alignment.
                     let position = [
                         content_box.x * scale + shift,
                         screen_height - content_box.y * scale,
-                    ];
+                    ]
+                    .map(f32::round);
                     for sprite in fonts.sprites(&layout, &style, position)? {
                         submit(scene, sprite)?;
                     }

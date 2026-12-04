@@ -6,6 +6,151 @@ use crate::{
 };
 
 #[test]
+fn ui_text_stays_pixel_aligned_after_scaling_and_alignment() {
+    use crate::{Fonts, Placement, TextAlign, TextStyle, Ui, UiNode, UiScaling, UiText};
+
+    let mut fonts = Fonts::new();
+    let font = fonts
+        .load(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("..")
+                .join("assets")
+                .join("fonts")
+                .join("PressStart2P-Regular.ttf"),
+        )
+        .unwrap();
+    for scale in [1.0, 1.5] {
+        for align in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {
+            for wrap in [false, true] {
+                let mut ui = Ui::new();
+                ui.set_scaling(UiScaling::Fixed(scale));
+                let mut text = UiText::new("Pixel", TextStyle::new(font, 12.0)).aligned(align);
+                text.wrap = wrap;
+                ui.add(
+                    None,
+                    UiNode::new()
+                        .with_placement(Placement::absolute(3.25, 2.25))
+                        .with_fixed_size(101.0, 30.0)
+                        .with_text(text),
+                )
+                .unwrap();
+                let mut scene = RenderScene::default();
+                scene.set_camera(Camera2d::new([200, 100]).unwrap());
+                ui.draw(&mut scene, Some(&mut fonts)).unwrap();
+                assert!(!scene.commands.commands.is_empty());
+                for command in &scene.commands.commands {
+                    assert_eq!(
+                        command.sprite.position.map(f32::fract),
+                        [0.0, 0.0],
+                        "scale={scale}, align={align:?}, wrap={wrap}"
+                    );
+                    assert_eq!(command.sprite.filter, crate::TextureFilter::Linear);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn gpu_ui_text_fractional_placement_does_not_add_filtering_blur() {
+    use crate::{Fonts, OffscreenRenderer, Placement, TextStyle, Ui, UiNode, UiText};
+
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))
+            .expect("a GPU adapter is required for this test");
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&Default::default(), None)).unwrap();
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut renderer = OffscreenRenderer::new(&device, format);
+    let output = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("UI text test output"),
+        size: wgpu::Extent3d {
+            width: 64,
+            height: 32,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = output.create_view(&Default::default());
+    let mut fonts = Fonts::new();
+    let font = fonts
+        .load(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("..")
+                .join("assets")
+                .join("fonts")
+                .join("PressStart2P-Regular.ttf"),
+        )
+        .unwrap();
+    let mut render = |offset: f32| {
+        let mut ui = Ui::new();
+        ui.add(
+            None,
+            UiNode::new()
+                .with_placement(Placement::absolute(10.0 + offset, 4.0 + offset))
+                .with_fixed_size(40.0, 24.0)
+                .with_text(UiText::new("A", TextStyle::new(font, 12.0))),
+        )
+        .unwrap();
+        let mut scene = RenderScene::default();
+        scene.set_camera(Camera2d::new([64, 32]).unwrap());
+        ui.draw(&mut scene, Some(&mut fonts)).unwrap();
+        renderer.render(&device, &queue, &view, &scene).unwrap();
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("UI text test readback"),
+            size: 256 * 32,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            output.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: Some(32),
+                },
+            },
+            output.size(),
+        );
+        queue.submit(Some(encoder.finish()));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                sender.send(result).unwrap()
+            });
+        device.poll(wgpu::Maintain::Wait);
+        receiver.recv().unwrap().unwrap();
+        let pixels = buffer.slice(..).get_mapped_range().to_vec();
+        buffer.unmap();
+        pixels
+    };
+    let aligned = render(0.0);
+    assert!(
+        aligned
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[0] > 200)
+    );
+    assert!(
+        render(0.25) == aligned,
+        "fractional UI placement must not resample and blur the glyph bitmap"
+    );
+}
+
+#[test]
 #[ignore = "requires a working GPU adapter"]
 fn gpu_lightmap_composites_ambient_point_light_and_shadows() {
     use super::lighting::LightRenderer;

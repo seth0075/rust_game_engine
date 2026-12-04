@@ -889,7 +889,10 @@ returns a generational `UiId`; removing a node removes its subtree.
 - **Coordinates**: UI space is virtual screen pixels, origin top-left, y down,
   matching the scene camera's resolution. `UiScaling::Fixed(n)` or
   `UiScaling::Reference { size }` (fit scaling) scales it for different
-  resolutions. Drawing needs a scene camera.
+  resolutions. Drawing needs a scene camera. Text is rasterized at its scaled
+  size, and its final origin is snapped to whole virtual pixels after scaling
+  and alignment to avoid extra filtering blur. Logical layout and hitboxes
+  are unchanged.
 - **Nodes** (`UiNode`, built with `with_*` methods): placement, width/height
   (`Fixed`, `Percent`, `Auto`, `Fill(weight)`), min/max size, margin, padding,
   layout, background, border, text or image content, `visible`, `z`
@@ -941,7 +944,9 @@ return `UiError::MissingTheme` otherwise. Widgets report through the
   optional `NineSlice` skin whose corners keep their size. Disable with
   `set_enabled`. Themes load from TOML with `Theme::from_toml`/`Theme::load`;
   unknown keys are errors, and a widget table with `normal` derives missing
-  states (disabled is dimmed):
+  states (disabled is dimmed). Widget text is antialiased by default; set
+  `theme.crisp_text = true` (or `crisp_text = true` in TOML) for pixel-art
+  fonts to use binary glyph coverage and nearest-neighbor filtering:
 
   ```toml
   font_size = 8.0
